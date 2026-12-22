@@ -1,0 +1,341 @@
+namespace OriginalCircuit.Eda.Layout;
+
+// A cheapest-path search over a window of the routing grid. A track runs from a cell's centre to one of its eight
+// neighbours'; whether each such step comes too near something is worked out exactly, so a cell a track can pass one way
+// and not another is no obstacle. "Hard" is what may never be crossed, "soft" what other new tracks take up for now.
+internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gridHeight)
+{
+    public const byte Hard = 1, Soft = 2, Goal = 4, InPad = 8;
+    private static readonly int[] Dx = [1, 1, 0, -1, -1, -1, 0, 1], Dy = [0, 1, 1, 1, 0, -1, -1, -1];
+
+    private byte[] _hard = [], _soft = [], _goal = [], _via = [], _done = [], _from = [];
+    private float[] _g = [];
+    private readonly PriorityQueue<int, float> _open = new();
+    private float[][] _history = [];
+    private int _cells;
+
+    public int X0 { get; private set; }
+    public int Y0 { get; private set; }
+    public int Width { get; private set; }
+    public int Height { get; private set; }
+    public int[] Layers { get; private set; } = [];
+    public int Explored { get; private set; }
+
+    public void Begin(int x0, int y0, int x1, int y1, int[] layers, float[][] history)
+    {
+        (X0, Y0) = (Math.Clamp(x0, 0, gridWidth - 1), Math.Clamp(y0, 0, gridHeight - 1));
+        (Width, Height) = (Math.Clamp(x1, 0, gridWidth - 1) - X0 + 1, Math.Clamp(y1, 0, gridHeight - 1) - Y0 + 1);
+        Layers = layers;
+        _history = history;
+        _cells = Width * Height;
+        var nodes = _cells * layers.Length;
+        Clear(ref _hard, nodes);
+        Clear(ref _soft, nodes);
+        Clear(ref _goal, nodes);
+        Clear(ref _via, _cells);
+        static void Clear(ref byte[] a, int n)
+        {
+            if (a.Length < n) a = new byte[n + n / 4];
+            else Array.Clear(a, 0, n);
+        }
+    }
+
+    public int Cells => _cells;
+    public int NodeOf(int slot, int cell) => slot * _cells + cell;
+    public (int Slot, int Cell) Split(int node) => (node / _cells, node % _cells);
+    public bool IsViaEnd(int node) => node >= _cells * Layers.Length;
+    public Pt Centre(int cell) => new(origin.X + (X0 + cell % Width) * pitch, origin.Y + (Y0 + cell / Width) * pitch);
+    public (double MinX, double MinY, double MaxX, double MaxY) Bounds =>
+        (origin.X + X0 * pitch, origin.Y + Y0 * pitch, origin.X + (X0 + Width - 1) * pitch, origin.Y + (Y0 + Height - 1) * pitch);
+
+    private void BlockCell(byte[] map, int slot, int x, int y)
+    {
+        var i = slot * _cells + y * Width + x;
+        map[i] = 15;
+        if (x > 0) map[i - 1] |= 1;
+        if (y > 0)
+        {
+            map[i - Width] |= 4;
+            if (x > 0) map[i - Width - 1] |= 2;
+            if (x < Width - 1) map[i - Width + 1] |= 8;
+        }
+    }
+
+    // Closes the steps that come nearer a line than a distance.
+    public void BlockLine(bool soft, int slot, Pt a, Pt b, double distance)
+    {
+        var map = soft ? _soft : _hard;
+        var reach = distance + pitch * 1.4143;
+        foreach (var (x, y, d) in Around(a, b, reach))
+        {
+            if (d < distance)
+            {
+                BlockCell(map, slot, x, y);
+                continue;
+            }
+            var i = slot * _cells + y * Width + x;
+            var p = new Pt(origin.X + (X0 + x) * pitch, origin.Y + (Y0 + y) * pitch);
+            for (var k = 0; k < 4; k++)
+                if ((map[i] & (1 << k)) == 0 && CopperShape.SegmentDistance(p, new Pt(p.X + Dx[k] * pitch, p.Y + Dy[k] * pitch), a, b).D < distance)
+                    map[i] |= (byte)(1 << k);
+        }
+    }
+
+    public void BlockArea(bool soft, int slot, CopperArea area, double distance)
+    {
+        var map = soft ? _soft : _hard;
+        foreach (var cell in Inside(area)) BlockCell(map, slot, cell % Width, cell / Width);
+        foreach (var (a, b) in EdgesInWindow(area, distance + pitch * 1.5)) BlockLine(soft, slot, a, b, distance);
+    }
+
+    public void BlockOutside(CopperArea area)
+    {
+        var inside = new bool[_cells];
+        foreach (var cell in Inside(area)) inside[cell] = true;
+        for (var cell = 0; cell < _cells; cell++)
+        {
+            if (inside[cell]) continue;
+            _via[cell] |= Hard;
+            for (var slot = 0; slot < Layers.Length; slot++) BlockCell(_hard, slot, cell % Width, cell / Width);
+        }
+    }
+
+    public IEnumerable<(Pt A, Pt B)> EdgesInWindow(CopperArea area, double reach)
+    {
+        var (x0, y0, x1, y1) = Bounds;
+        return area.EdgesNear(x0 - reach, y0 - reach, x1 + reach, y1 + reach);
+    }
+
+    // Marks the cells where a via would come nearer a shape's lines and areas than a distance.
+    public void MarkVia(byte mark, IEnumerable<(Pt A, Pt B)> lines, IEnumerable<CopperArea> areas, double distance)
+    {
+        foreach (var (a, b) in lines)
+            foreach (var (x, y, d) in Around(a, b, distance))
+                if (d < distance) _via[y * Width + x] |= mark;
+        foreach (var area in areas)
+        {
+            foreach (var cell in Inside(area)) _via[cell] |= mark;
+            foreach (var (a, b) in EdgesInWindow(area, distance))
+                foreach (var (x, y, d) in Around(a, b, distance))
+                    if (d < distance) _via[y * Width + x] |= mark;
+        }
+    }
+
+    // The cells whose centres are on a shape's copper.
+    public List<int> CellsOn(CopperShape s)
+    {
+        var cells = new HashSet<int>();
+        foreach (var (a, b) in s.Lines)
+            foreach (var (x, y, d) in Around(a, b, s.Radius + 1))
+                if (d <= s.Radius + 1) cells.Add(y * Width + x);
+        foreach (var area in s.Areas)
+        {
+            cells.UnionWith(Inside(area));
+            if (s.Radius > 0)
+                foreach (var (a, b) in EdgesInWindow(area, s.Radius))
+                    foreach (var (x, y, d) in Around(a, b, s.Radius))
+                        if (d <= s.Radius) cells.Add(y * Width + x);
+        }
+        return cells.Order().ToList();
+    }
+
+    // The cells round a point.
+    public IEnumerable<int> CellsNear(Pt p)
+    {
+        int x = (int)Math.Floor((p.X - origin.X) / pitch) - X0, y = (int)Math.Floor((p.Y - origin.Y) / pitch) - Y0;
+        for (var dy = 0; dy <= 1; dy++)
+            for (var dx = 0; dx <= 1; dx++)
+                if (x + dx >= 0 && x + dx < Width && y + dy >= 0 && y + dy < Height) yield return (y + dy) * Width + x + dx;
+    }
+
+    public void SetGoal(int slot, int cell) => _goal[NodeOf(slot, cell)] = 1;
+
+    private IEnumerable<(int X, int Y, double D)> Around(Pt a, Pt b, double reach)
+    {
+        var y0 = Math.Max(0, (int)Math.Ceiling((Math.Min(a.Y, b.Y) - reach - origin.Y) / pitch) - Y0);
+        var y1 = Math.Min(Height - 1, (int)Math.Floor((Math.Max(a.Y, b.Y) + reach - origin.Y) / pitch) - Y0);
+        double dx = b.X - a.X, dy = b.Y - a.Y, l = dx * dx + dy * dy;
+        for (var y = y0; y <= y1; y++)
+        {
+            var py = origin.Y + (Y0 + y) * pitch;
+            double t0 = 0, t1 = 1;   // the part of the line this row can be near
+            if (Math.Abs(dy) > 1)
+            {
+                t0 = (py - reach - a.Y) / dy;
+                t1 = (py + reach - a.Y) / dy;
+                if (t0 > t1) (t0, t1) = (t1, t0);
+                (t0, t1) = (Math.Max(t0, 0), Math.Min(t1, 1));
+                if (t0 > t1) continue;
+            }
+            double xa = a.X + dx * t0, xb = a.X + dx * t1;
+            var x0 = Math.Max(0, (int)Math.Ceiling((Math.Min(xa, xb) - reach - origin.X) / pitch) - X0);
+            var x1 = Math.Min(Width - 1, (int)Math.Floor((Math.Max(xa, xb) + reach - origin.X) / pitch) - X0);
+            for (var x = x0; x <= x1; x++)
+            {
+                var px = origin.X + (X0 + x) * pitch;
+                var t = l == 0 ? 0 : Math.Clamp(((px - a.X) * dx + (py - a.Y) * dy) / l, 0, 1);
+                double ex = px - a.X - dx * t, ey = py - a.Y - dy * t;
+                var d = Math.Sqrt(ex * ex + ey * ey);
+                if (d <= reach) yield return (x, y, d);
+            }
+        }
+    }
+
+    private IEnumerable<int> Inside(CopperArea area)
+    {
+        var rows = new List<double>?[Height];
+        foreach (var (a, b) in area.Edges)
+        {
+            if (a.Y == b.Y) continue;
+            double lo = Math.Min(a.Y, b.Y), hi = Math.Max(a.Y, b.Y);
+            var y0 = Math.Max(0, (int)Math.Ceiling((lo - origin.Y) / pitch) - Y0);
+            var y1 = Math.Min(Height - 1, (int)Math.Ceiling((hi - origin.Y) / pitch) - 1 - Y0);
+            for (var y = y0; y <= y1; y++)
+                (rows[y] ??= []).Add(a.X + (b.X - a.X) * (origin.Y + (Y0 + y) * pitch - a.Y) / (b.Y - a.Y));
+        }
+        for (var y = 0; y < Height; y++)
+        {
+            if (rows[y] is not { } xs) continue;
+            xs.Sort();
+            for (var i = 0; i + 1 < xs.Count; i += 2)
+            {
+                var x0 = Math.Max(0, (int)Math.Ceiling((xs[i] - origin.X) / pitch) - X0);
+                var x1 = Math.Min(Width - 1, (int)Math.Floor((xs[i + 1] - origin.X) / pitch) - X0);
+                for (var x = x0; x <= x1; x++) yield return y * Width + x;
+            }
+        }
+    }
+
+    // Finds the cheapest way from the starts to a goal, or -1. A node past the last layer's is a via that ends the way, on a
+    // plane or zone. Lengths and costs are in millimetres; congestion is what a millimetre over a soft obstacle costs extra.
+    public int Run(IEnumerable<(int Node, float Cost)> starts, float viaCost, float inPadCost, float congestion, float[] across, float[] along, CancellationToken ct)
+    {
+        var layers = Layers.Length;
+        var nodes = _cells * layers;
+        var total = nodes + _cells;
+        if (_g.Length < total)
+        {
+            _g = new float[total + total / 4];
+            _done = new byte[_g.Length];
+            _from = new byte[_g.Length];
+        }
+        Array.Fill(_g, float.MaxValue, 0, total);
+        Array.Clear(_done, 0, total);
+        _open.Clear();
+        Explored = 0;
+
+        // How far any goal is at least: the way to the box round them all.
+        int gx0 = int.MaxValue, gy0 = int.MaxValue, gx1 = -1, gy1 = -1;
+        void Reach(int cell)
+        {
+            int x = cell % Width, y = cell / Width;
+            (gx0, gy0, gx1, gy1) = (Math.Min(gx0, x), Math.Min(gy0, y), Math.Max(gx1, x), Math.Max(gy1, y));
+        }
+        for (var i = 0; i < nodes; i++) if (_goal[i] != 0) Reach(i % _cells);
+        for (var i = 0; i < _cells; i++) if ((_via[i] & (Goal | Hard)) == Goal) Reach(i);
+        if (gx1 < 0) return -1;
+        var step = (float)(pitch / LayoutBoard.Millimetre);
+        float Ahead(int x, int y)
+        {
+            int dx = x < gx0 ? gx0 - x : x > gx1 ? x - gx1 : 0, dy = y < gy0 ? gy0 - y : y > gy1 ? y - gy1 : 0;
+            return step * (Math.Max(dx, dy) + 0.41421f * Math.Min(dx, dy));
+        }
+
+        foreach (var (node, cost) in starts)
+        {
+            if (cost >= _g[node]) continue;
+            _g[node] = cost;
+            _from[node] = 255;
+            var c = node % _cells;
+            _open.Enqueue(node, cost + Ahead(c % Width, c / Width));
+        }
+        var historyWidth = (gridWidth + 1) / 2;
+        while (_open.TryDequeue(out var node, out _))
+        {
+            if (_done[node] != 0) continue;
+            _done[node] = 1;
+            if (node >= nodes || _goal[node] != 0) return node;
+            if ((++Explored & 0xFFFF) == 0) ct.ThrowIfCancellationRequested();
+            var slot = node / _cells;
+            var cell = node - slot * _cells;
+            int x = cell % Width, y = cell / Width;
+            var g = _g[node];
+            var from = _from[node];
+            var history = _history[slot];
+            for (var d = 0; d < 8; d++)
+            {
+                int nx = x + Dx[d], ny = y + Dy[d];
+                if (nx < 0 || ny < 0 || nx >= Width || ny >= Height) continue;
+                var next = node + Dx[d] + Dy[d] * Width;
+                if (_done[next] != 0) continue;
+                var (at, bit) = d < 4 ? (node, 1 << d) : (next, 1 << (d - 4));
+                if ((_hard[at] & bit) != 0) continue;
+                var bend = 0f;
+                if (from < 8)
+                {
+                    var turn = Math.Abs(from - d);
+                    if (turn > 4) turn = 8 - turn;
+                    if (turn > 2) continue;   // no sharp corners
+                    bend = turn * 0.4f * step;
+                }
+                var length = (d & 1) == 0 ? step : step * 1.41421f;
+                var past = history[((Y0 + ny) >> 1) * historyWidth + ((X0 + nx) >> 1)];
+                var cost = g + length * ((d & 1) != 0 ? 1.05f : (d & 3) == 0 ? across[slot] : along[slot]) * (1 + past) + bend;
+                if ((_soft[at] & bit) != 0) cost += congestion * length;
+                if (cost >= _g[next]) continue;
+                _g[next] = cost;
+                _from[next] = (byte)d;
+                _open.Enqueue(next, cost + Ahead(nx, ny));
+            }
+
+            var via = _via[cell];
+            if ((via & Hard) != 0 || from is >= 16 and < 255) continue;
+            var viaPast = history[((Y0 + y) >> 1) * historyWidth + ((X0 + x) >> 1)];
+            var through = g + viaCost * (1 + viaPast) + ((via & Soft) != 0 ? congestion : 0) + ((via & InPad) != 0 ? inPadCost : 0);
+            if ((via & Goal) != 0 && through < _g[nodes + cell])
+            {
+                _g[nodes + cell] = through;
+                _from[nodes + cell] = (byte)(16 + slot);
+                _open.Enqueue(nodes + cell, through);
+            }
+            for (var other = 0; other < layers; other++)
+            {
+                var next = other * _cells + cell;
+                if (other == slot || _done[next] != 0 || through >= _g[next]) continue;
+                _g[next] = through;
+                _from[next] = (byte)(16 + slot);
+                _open.Enqueue(next, through + Ahead(x, y));
+            }
+        }
+        return -1;
+    }
+
+    // The nodes of a way found, from its start.
+    public List<int> PathTo(int node)
+    {
+        var path = new List<int> { node };
+        while (_from[node] != 255)
+        {
+            node = _from[node] >= 16 ? (_from[node] - 16) * _cells + node % _cells : node - Dx[_from[node]] - Dy[_from[node]] * Width;
+            path.Add(node);
+        }
+        path.Reverse();
+        return path;
+    }
+
+    public bool TouchesPad(int cell) => (_via[cell] & InPad) != 0;
+
+    // How many reached cells are within a distance of a shape's box.
+    public int ReachedNear(int slot, CopperShape s, double distance)
+    {
+        var x0 = Math.Max(0, (int)Math.Ceiling((s.MinX - distance - origin.X) / pitch) - X0);
+        var y0 = Math.Max(0, (int)Math.Ceiling((s.MinY - distance - origin.Y) / pitch) - Y0);
+        var x1 = Math.Min(Width - 1, (int)Math.Floor((s.MaxX + distance - origin.X) / pitch) - X0);
+        var y1 = Math.Min(Height - 1, (int)Math.Floor((s.MaxY + distance - origin.Y) / pitch) - Y0);
+        var n = 0;
+        for (var y = y0; y <= y1; y++)
+            for (var x = x0; x <= x1; x++)
+                if (_done[slot * _cells + y * Width + x] != 0) n++;
+        return n;
+    }
+}

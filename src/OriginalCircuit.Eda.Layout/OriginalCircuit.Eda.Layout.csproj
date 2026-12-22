@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageId>OriginalCircuit.Eda.Layout</PackageId>
+    <Description>Clearance checks, connectivity and autorouting for printed circuit boards of any EDA format.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(EdaAbstractionsProject)" />
+    <InternalsVisibleTo Include="OriginalCircuit.Eda.Layout.Tests" />
+  </ItemGroup>
+
+</Project>

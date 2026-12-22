@@ -1,0 +1,230 @@
+using OriginalCircuit.Eda.Enums;
+using OriginalCircuit.Eda.Models.Pcb;
+using OriginalCircuit.Eda.Primitives;
+
+namespace OriginalCircuit.Eda.Layout;
+
+/// <summary>
+/// What a board's design rules say about its nets. Of the rules of a kind that cover something, the most important
+/// counts. A rule whose scope is not understood might cover it, so its clearance is kept as well.
+/// </summary>
+public sealed class BoardRules
+{
+    private readonly Dictionary<(PcbClassKind, string), HashSet<string>> _classes = new();
+    private readonly Dictionary<string, string> _pairOfNet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<PcbDesignRule> _rules;
+    private readonly List<PcbDesignRule> _clearances;
+    private readonly bool _padsMatter;
+    private readonly Dictionary<Subject, int> _subjects = new();
+    private readonly Dictionary<string, int> _signatures = new();
+    private readonly List<(bool?[] First, bool?[] Second, PcbScopeTest Kind)> _seen = [];
+    private readonly Dictionary<long, double> _gaps = new();
+    private readonly double _default;
+
+    // What a scope can ask about.
+    internal readonly record struct Subject(PcbScopeTest Kind, string? Net, int Layer, IPcbComponent? Component = null, IPcbZone? Zone = null, string? Pad = null);
+
+    /// <summary>Reads a board's rules.</summary>
+    /// <param name="board">The board.</param>
+    /// <param name="defaultClearance">The distance to keep where no clearance rule applies; 0.2 mm when not given.</param>
+    public BoardRules(IPcbDocument board, Coord? defaultClearance = null)
+    {
+        foreach (var c in board.Classes)
+        {
+            var key = (c.Kind, c.Name.ToUpperInvariant());
+            if (!_classes.TryGetValue(key, out var members)) _classes[key] = members = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            members.UnionWith(c.Members);
+        }
+        foreach (var pair in board.DifferentialPairs)
+        {
+            _pairOfNet[pair.PositiveNetName] = pair.Name;
+            _pairOfNet[pair.NegativeNetName] = pair.Name;
+        }
+        _rules = board.DesignRules.Where(r => r.Enabled).OrderBy(r => r.Priority).ToList();
+        _clearances = _rules.Where(r => r.Constraint is PcbRuleConstraint.Clearance).ToList();
+        _padsMatter = _clearances.Any(r => Asks(r.Scope) || Asks(r.SecondScope));
+        _default = (defaultClearance ?? Coord.FromMm(0.2)).ToRaw();
+        LargestClearance = _clearances.Select(r => (PcbRuleConstraint.Clearance)r.Constraint)
+            .SelectMany(c => c.ByKind.Select(k => (double)k.Gap.ToRaw()).Append(c.Gap.ToRaw())).Append(_default).Max();
+
+        static bool Asks(PcbRuleScope s) => s switch
+        {
+            PcbRuleScope.Test t => t.Kind == PcbScopeTest.PadClass,
+            PcbRuleScope.Not n => Asks(n.Inner),
+            PcbRuleScope.And a => Asks(a.Left) || Asks(a.Right),
+            PcbRuleScope.Or o => Asks(o.Left) || Asks(o.Right),
+            _ => false,
+        };
+    }
+
+    // No two objects are to be kept farther apart than this.
+    internal double LargestClearance { get; }
+
+    private bool In(PcbClassKind kind, string? name, string? member) =>
+        name is not null && member is not null && _classes.TryGetValue((kind, name.ToUpperInvariant()), out var members) && members.Contains(member);
+
+    // Whether a scope covers something; null when that cannot be told.
+    internal bool? Covers(PcbRuleScope scope, Subject s)
+    {
+        static bool Same(string? a, string? b) => a is not null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        switch (scope)
+        {
+            case PcbRuleScope.All:
+                return true;
+            case PcbRuleScope.Not n:
+                return !Covers(n.Inner, s);
+            case PcbRuleScope.And a:
+                var l = Covers(a.Left, s);
+                if (l == false) return false;
+                var r = Covers(a.Right, s);
+                return r == false ? false : l is null || r is null ? null : true;
+            case PcbRuleScope.Or o:
+                l = Covers(o.Left, s);
+                if (l == true) return true;
+                r = Covers(o.Right, s);
+                return r == true ? true : l is null || r is null ? null : false;
+            case PcbRuleScope.Test t:
+                return t.Kind switch
+                {
+                    PcbScopeTest.Net => Same(t.Name, s.Net),
+                    PcbScopeTest.NetClass => In(PcbClassKind.Net, t.Name, s.Net),
+                    PcbScopeTest.DifferentialPair => s.Net is not null && Same(t.Name, _pairOfNet.GetValueOrDefault(s.Net)),
+                    PcbScopeTest.DifferentialPairClass => s.Net is not null && In(PcbClassKind.DifferentialPair, t.Name, _pairOfNet.GetValueOrDefault(s.Net)),
+                    PcbScopeTest.Component => Same(t.Name, s.Component?.Designator),
+                    PcbScopeTest.ComponentClass => In(PcbClassKind.Component, t.Name, s.Component?.Designator),
+                    PcbScopeTest.Footprint => s.Component is null ? false : Same(t.Name, s.Component.Name) ? true : null,
+                    PcbScopeTest.AnyComponent => s.Component is not null,
+                    PcbScopeTest.PadClass => In(PcbClassKind.Pad, t.Name, s.Pad),
+                    PcbScopeTest.Layer => t.Layers.Count == 0 ? null : s.Kind is not (PcbScopeTest.Via or PcbScopeTest.ThroughHolePad) && t.Layers.Contains(s.Layer),
+                    PcbScopeTest.ExistsOnLayer => t.Layers.Count == 0 ? null : t.Layers.Contains(s.Layer),
+                    PcbScopeTest.Zone => s.Kind == PcbScopeTest.Zone && (t.Name is null || Same(t.Name, s.Zone?.Name)),
+                    PcbScopeTest.Pad => s.Kind is PcbScopeTest.SmdPad or PcbScopeTest.ThroughHolePad,
+                    _ => t.Kind == s.Kind,
+                };
+            default:
+                return null;
+        }
+    }
+
+    // The most important rule of a kind that surely covers something.
+    private TConstraint? First<TConstraint>(Subject s) where TConstraint : PcbRuleConstraint
+    {
+        foreach (var rule in _rules)
+            if (rule.Constraint is TConstraint c && Covers(rule.Scope, s) == true) return c;
+        return null;
+    }
+
+    private int SignatureOf(Subject s)
+    {
+        if (_subjects.TryGetValue(s, out var id)) return id;
+        var first = _clearances.Select(r => Covers(r.Scope, s)).ToArray();
+        var second = _clearances.Select(r => Covers(r.SecondScope, s)).ToArray();
+        static char Mark(bool? b) => b is null ? '?' : b.Value ? '1' : '0';
+        var key = $"{(int)s.Kind}:{string.Concat(first.Select(Mark))}{string.Concat(second.Select(Mark))}";
+        if (!_signatures.TryGetValue(key, out id))
+        {
+            _signatures[key] = id = _seen.Count;
+            _seen.Add((first, second, s.Kind));
+        }
+        return _subjects[s] = id;
+    }
+
+    // Whether two pads of one component are left to its footprint, as the rule that covers them says.
+    internal bool LeftToFootprint(CopperShape a, CopperShape b)
+    {
+        if (a.Component is null || !ReferenceEquals(a.Component, b.Component) || a.Source is not IPcbPad || b.Source is not IPcbPad) return false;
+        var (a1, a2, _) = _seen[SignatureOf(a)];
+        var (b1, b2, _) = _seen[SignatureOf(b)];
+        for (var i = 0; i < _clearances.Count; i++)
+            if (a1[i] == true && b2[i] == true || a2[i] == true && b1[i] == true) return ((PcbRuleConstraint.Clearance)_clearances[i].Constraint).IgnoresPadsInOneComponent;
+        return false;
+    }
+
+    private int SignatureOf(CopperShape s) => s.Rules >= 0 ? s.Rules
+        : s.Rules = SignatureOf(new Subject(s.Kind, s.Net, s.Layer, s.Component, s.Zone, _padsMatter && s.Source is IPcbPad p ? $"{s.Component?.Designator}-{p.Designator}" : null));
+
+    // The distance to keep between two shapes on different nets, in raw units.
+    internal double Clearance(CopperShape a, CopperShape b)
+    {
+        int x = SignatureOf(a), y = SignatureOf(b);
+        if (x > y) (x, y) = (y, x);
+        var key = ((long)x << 32) | (uint)y;
+        if (_gaps.TryGetValue(key, out var gap)) return gap;
+        var (a1, a2, kindA) = _seen[x];
+        var (b1, b2, kindB) = _seen[y];
+        double maybe = 0, sure = -1;
+        for (var i = 0; i < _clearances.Count && sure < 0; i++)
+        {
+            var one = And(a1[i], b2[i]);
+            var other = And(a2[i], b1[i]);
+            if (one == false && other == false) continue;
+            var c = (PcbRuleConstraint.Clearance)_clearances[i].Constraint;
+            double asked = c.Gap.ToRaw();
+            foreach (var k in c.ByKind)
+                if (Is(k.First, kindA) && Is(k.Second, kindB) || Is(k.First, kindB) && Is(k.Second, kindA)) asked = k.Gap.ToRaw();
+            if (one == true || other == true) sure = asked;
+            else maybe = Math.Max(maybe, asked);
+        }
+        return _gaps[key] = Math.Max(maybe, sure < 0 ? _default : sure);
+
+        static bool? And(bool? p, bool? q) => p == false || q == false ? false : p is null || q is null ? null : true;
+        static bool Is(PcbScopeTest asked, PcbScopeTest kind) => asked == kind || asked == PcbScopeTest.Pad && kind is PcbScopeTest.SmdPad or PcbScopeTest.ThroughHolePad && asked == PcbScopeTest.Pad;
+    }
+
+    /// <summary>How wide a net's tracks are on a layer; null when no rule says, or when its rule leaves the layer out.</summary>
+    /// <param name="net">The net.</param>
+    /// <param name="layer">The layer's id.</param>
+    /// <returns>The widths. A least or most the rule does not give is the preferred width.</returns>
+    public PcbValueRange? TrackWidth(string net, int layer)
+    {
+        if (First<PcbRuleConstraint.TrackWidth>(new Subject(PcbScopeTest.Track, net, layer)) is not { } rule) return null;
+        if (rule.ByLayer.TryGetValue(layer, out var range)) return Whole(range);
+        // An impedance is reached only on the layers it was worked out for.
+        return rule.Impedance is not null && rule.ByLayer.Count > 0 ? null : Whole(rule.Width);
+    }
+
+    /// <summary>Whether a width rule covers a net on a layer, whatever it says.</summary>
+    internal bool HasWidthRule(string net, int layer) => First<PcbRuleConstraint.TrackWidth>(new Subject(PcbScopeTest.Track, net, layer)) is not null;
+
+    /// <summary>The gap inside a differential pair, with the width of its tracks, on a layer; null when no rule says.</summary>
+    /// <param name="net">One of the pair's nets.</param>
+    /// <param name="layer">The layer's id.</param>
+    /// <returns>The gap, the tracks' width when the rule gives one, and how far the two may run apart.</returns>
+    public (PcbValueRange Gap, PcbValueRange? Width, Coord? MaxUncoupledLength)? PairGap(string net, int layer)
+    {
+        if (First<PcbRuleConstraint.PairGap>(new Subject(PcbScopeTest.Track, net, layer)) is not { } rule) return null;
+        PcbValueRange? width = rule.WidthByLayer.TryGetValue(layer, out var w) ? Whole(w) : null;
+        if (rule.ByLayer.TryGetValue(layer, out var gap)) return (Whole(gap), width, rule.MaxUncoupledLength);
+        return rule.Impedance is not null && rule.ByLayer.Count > 0 ? null : (Whole(rule.Gap), width, rule.MaxUncoupledLength);
+    }
+
+    /// <summary>The size of a net's vias; null when no rule says.</summary>
+    /// <param name="net">The net.</param>
+    /// <returns>The copper's diameter and the hole's.</returns>
+    public (PcbValueRange Diameter, PcbValueRange Hole)? ViaSize(string net) =>
+        First<PcbRuleConstraint.ViaSize>(new Subject(PcbScopeTest.Via, net, 0)) is { } rule ? (Whole(rule.Diameter), Whole(rule.Hole)) : null;
+
+    /// <summary>The least copper round a net's via holes; null when no rule says.</summary>
+    internal Coord? AnnularRing(string net) => First<PcbRuleConstraint.AnnularRing>(new Subject(PcbScopeTest.Via, net, 0))?.Width;
+
+    /// <summary>Whether a net may be routed on a layer.</summary>
+    /// <param name="net">The net.</param>
+    /// <param name="layer">The layer's id.</param>
+    /// <returns>True when its routing layers rule has the layer, or it has no such rule.</returns>
+    public bool MayRoute(string net, int layer) => First<PcbRuleConstraint.RoutingLayers>(new Subject(PcbScopeTest.Track, net, layer)) is not { } rule || rule.Layers.Contains(layer);
+
+    /// <summary>The distance a net's tracks or vias keep from the board's edge; null when no rule says.</summary>
+    internal double? EdgeClearance(string? net, int layer, PcbScopeTest kind) => First<PcbRuleConstraint.EdgeClearance>(new Subject(kind, net, layer))?.Gap.ToRaw();
+
+    /// <summary>The distance between holes; null when no rule says.</summary>
+    internal double? HoleToHole(string? net) => First<PcbRuleConstraint.HoleToHole>(new Subject(PcbScopeTest.Via, net, 0))?.Gap.ToRaw();
+
+    // A range with what it leaves at nothing filled in.
+    private static PcbValueRange Whole(PcbValueRange r)
+    {
+        var preferred = r.Preferred > Coord.Zero ? r.Preferred : r.Min > Coord.Zero ? r.Min : r.Max;
+        if (r.Max > Coord.Zero && preferred > r.Max) preferred = r.Max;
+        if (preferred < r.Min) preferred = r.Min;
+        return new PcbValueRange(r.Min > Coord.Zero ? r.Min : preferred, preferred, r.Max > Coord.Zero ? r.Max : preferred);
+    }
+}

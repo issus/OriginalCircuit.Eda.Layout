@@ -1,0 +1,101 @@
+using OriginalCircuit.Eda.Enums;
+using OriginalCircuit.Eda.Models.Pcb;
+using OriginalCircuit.Eda.Primitives;
+
+namespace OriginalCircuit.Eda.Layout;
+
+// A board as the checks and the router look at it: its copper in an index, its holes, edge and keepouts.
+internal sealed class LayoutBoard
+{
+    public const double Millimetre = 1e7 / 25.4;
+    private const double CurveTolerance = 100;   // how far a chord may stray from its arc
+
+    public LayoutBoard(IPcbDocument board, BoardRules rules)
+    {
+        Board = board;
+        Rules = rules;
+        Copper = board.Layers.Where(l => l.IsCopper).ToList();
+        Signal = Copper.Where(l => l.Kind == PcbLayerKind.Signal).Select(l => l.Id).ToArray();
+        Planes = Copper.Where(l => l is { Kind: PcbLayerKind.Plane, PlaneNet: not null }).ToDictionary(l => l.Id, l => l.PlaneNet!);
+
+        foreach (var c in board.GetCopper())
+            Shapes.Add(new CopperShape
+            {
+                Source = c.Source, Kind = c.Kind, Layer = c.Layer, Net = c.NetName, Component = c.Component, Zone = c.Zone,
+                Lines = c.Lines.Select(l => (Pt.Of(l.Start), Pt.Of(l.End))).ToArray(),
+                Areas = c.Areas.Where(a => a.Outline.Count >= 3).Select(a => new CopperArea(a.Outline.Select(Pt.Of).ToArray(),
+                    a.Holes.Where(h => h.Count >= 3).Select(h => h.Select(Pt.Of).ToArray()).ToArray())).ToArray(),
+                Radius = c.Radius.ToRaw(), Slack = c.Tolerance.ToRaw(),
+            }.Measure());
+
+        Holes = board.GetHoles();
+        var covered = Shapes.Select(s => (s.Source, s.Layer)).ToHashSet();
+        foreach (var h in Holes)
+            foreach (var layer in h.Layers.Where(Signal.Contains))
+                if (!covered.Contains((h.Source, layer)))
+                    Shapes.Add(new CopperShape
+                    {
+                        Source = h.Source, Kind = PcbScopeTest.ThroughHolePad, Layer = layer, Net = h.NetName, IsBareHole = true,
+                        Component = Shapes.FirstOrDefault(s => ReferenceEquals(s.Source, h.Source))?.Component,
+                        Lines = [(Pt.Of(h.Start), Pt.Of(h.End))], Radius = h.Diameter.ToRaw() / 2.0,
+                    }.Measure());
+        foreach (var s in Shapes) Index.Add(s);
+
+        if (board.Outline is { } outline)
+        {
+            Edge = new CopperArea(Flatten(outline.Edges));
+            Cutouts = outline.Cutouts.Where(c => c.Count >= 2).Select(c => new CopperArea(Flatten(c))).ToArray();
+        }
+        Keepouts = board.Keepouts.Where(k => k.Outline.Count >= 3)
+            .Select(k => (k, new CopperArea(k.Outline.Select(Pt.Of).ToArray()))).ToList();
+        ByNet = Shapes.Where(s => s.Net is not null).ToLookup(s => s.Net!, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public IPcbDocument Board { get; }
+    public BoardRules Rules { get; }
+    public List<PcbLayerInfo> Copper { get; }
+    public int[] Signal { get; }
+    public Dictionary<int, string> Planes { get; }
+    public List<CopperShape> Shapes { get; } = [];
+    public ILookup<string, CopperShape> ByNet { get; }
+    public ShapeIndex Index { get; } = new(Millimetre);
+    public IReadOnlyList<PcbHole> Holes { get; }
+    public CopperArea? Edge { get; }
+    public CopperArea[] Cutouts { get; } = [];
+    public List<(IPcbKeepout Keepout, CopperArea Area)> Keepouts { get; }
+
+    // An outline's corners, its arcs as short lines.
+    public static Pt[] Flatten(IReadOnlyList<PcbOutlineEdge> edges)
+    {
+        var points = new List<Pt>();
+        for (var i = 0; i < edges.Count; i++)
+        {
+            var a = Pt.Of(edges[i].Start);
+            points.Add(a);
+            if (edges[i].Center is not { } centre) continue;
+            var c = Pt.Of(centre);
+            var b = Pt.Of(edges[(i + 1) % edges.Count].Start);
+            var r = Math.Sqrt(Math.Pow(a.X - c.X, 2) + Math.Pow(a.Y - c.Y, 2));
+            var sweep = (Math.Atan2(b.Y - c.Y, b.X - c.X) - Math.Atan2(a.Y - c.Y, a.X - c.X)) * 180 / Math.PI;
+            if (edges[i].Clockwise) { while (sweep >= -1e-9) sweep -= 360; }
+            else { while (sweep <= 1e-9) sweep += 360; }
+            var step = r <= CurveTolerance ? 90 : 2 * Math.Acos(1 - CurveTolerance / r) * 180 / Math.PI;
+            var n = Math.Clamp((int)Math.Ceiling(Math.Abs(sweep) / step), 1, 720);
+            for (var k = 1; k < n; k++) points.Add(c + (a - c).Rotate(sweep * k / n));
+        }
+        return points.ToArray();
+    }
+
+    public string LayerName(int id) => Copper.FirstOrDefault(l => l.Id == id)?.Name ?? $"layer {id}";
+
+    // An object in words: "U3 pin 12", "a via of GND".
+    public static string Describe(CopperShape s)
+    {
+        var net = s.Net is null ? "no net" : s.Net;
+        return s.Source switch
+        {
+            IPcbPad p => $"pad {(s.Component?.Designator is { } d ? d + "." : "")}{p.Designator} ({net})",
+            _ => $"{s.Kind.ToString().ToLowerInvariant()} ({net})",
+        };
+    }
+}
