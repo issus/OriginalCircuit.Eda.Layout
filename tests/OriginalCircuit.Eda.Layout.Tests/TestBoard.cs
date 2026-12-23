@@ -83,6 +83,7 @@ internal sealed class TestBoard : IPcbDocument
         public IReadOnlyList<string> SchematicPath { get; init; } = [];
         public CoordPoint Location { get; private set; }
         public double Rotation { get; private set; }
+        public bool Locked { get; set; }
         public IReadOnlyList<IReadOnlyList<CoordPoint>> Courtyard => _courtyard;
         public IReadOnlyList<PcbSolid> Solids => _solids;
         public IReadOnlyList<IPcbPad> Pads => _pads;

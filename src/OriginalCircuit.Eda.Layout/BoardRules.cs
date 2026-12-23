@@ -253,14 +253,14 @@ public sealed class BoardRules
             roles[net] = _pairOfNet.ContainsKey(net) ? NetRole.Pair
                 : First<PcbRuleConstraint.Supply>(new Subject(PcbScopeTest.Net, net, layer)) is { } supply ? supply.Voltage == 0 ? NetRole.Ground : NetRole.Power
                 : First<PcbRuleConstraint.TrackWidth>(track) is { Impedance: not null } ? NetRole.Controlled
-                : poured.Contains(net) && pads.GetValueOrDefault(net) > 2 ? NamedGround(net) ? NetRole.Ground : NetRole.Power
+                : poured.Contains(net) && pads.GetValueOrDefault(net) > 2 ? IsNamedGround(net) ? NetRole.Ground : NetRole.Power
                 : NetRole.Signal;
         }
         return roles;
-
-        static bool NamedGround(string net) => net.Contains("GND", StringComparison.OrdinalIgnoreCase) || net.Contains("VSS", StringComparison.OrdinalIgnoreCase)
-            || net.Equals("0V", StringComparison.OrdinalIgnoreCase) || net.Contains("GROUND", StringComparison.OrdinalIgnoreCase) || net.Contains("EARTH", StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static bool IsNamedGround(string net) => net.Contains("GND", StringComparison.OrdinalIgnoreCase) || net.Contains("VSS", StringComparison.OrdinalIgnoreCase)
+        || net.Equals("0V", StringComparison.OrdinalIgnoreCase) || net.Contains("GROUND", StringComparison.OrdinalIgnoreCase) || net.Contains("EARTH", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Everything the rules say of routing a net on a layer.</summary>
     /// <param name="net">The net.</param>
