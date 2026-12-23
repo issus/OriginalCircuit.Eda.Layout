@@ -23,6 +23,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
     private float[] _g = [];
     private readonly PriorityQueue<int, float> _open = new();
     private float[][] _history = [];
+    private float[]?[] _tolls = [];     // how much dearer than usual a place is, for each layer; null where nowhere is
     private int _cells;
 
     public int X0 { get; private set; }
@@ -33,12 +34,13 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
     public int Explored { get; private set; }
     public bool LeftWindow { get; private set; }   // whether the last search wanted to go on past the window's edge
 
-    public void Begin(int x0, int y0, int x1, int y1, int[] layers, float[][] history)
+    public void Begin(int x0, int y0, int x1, int y1, int[] layers, float[][] history, float[]?[] tolls)
     {
         (X0, Y0) = (Math.Clamp(x0, 0, gridWidth - 1), Math.Clamp(y0, 0, gridHeight - 1));
         (Width, Height) = (Math.Clamp(x1, 0, gridWidth - 1) - X0 + 1, Math.Clamp(y1, 0, gridHeight - 1) - Y0 + 1);
         Layers = layers;
         _history = history;
+        _tolls = tolls;
         _cells = Width * Height;
         var nodes = _cells * layers.Length;
         Clear(ref _hard, nodes);
@@ -198,26 +200,11 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
 
     private IEnumerable<int> Inside(CopperArea area)
     {
-        var rows = new List<double>?[Height];
-        foreach (var (a, b) in area.Edges)
+        foreach (var (y, from, to) in area.Rows(origin.Y + Y0 * pitch, pitch, Height))
         {
-            if (a.Y == b.Y) continue;
-            double lo = Math.Min(a.Y, b.Y), hi = Math.Max(a.Y, b.Y);
-            var y0 = Math.Max(0, (int)Math.Ceiling((lo - origin.Y) / pitch) - Y0);
-            var y1 = Math.Min(Height - 1, (int)Math.Ceiling((hi - origin.Y) / pitch) - 1 - Y0);
-            for (var y = y0; y <= y1; y++)
-                (rows[y] ??= []).Add(a.X + (b.X - a.X) * (origin.Y + (Y0 + y) * pitch - a.Y) / (b.Y - a.Y));
-        }
-        for (var y = 0; y < Height; y++)
-        {
-            if (rows[y] is not { } xs) continue;
-            xs.Sort();
-            for (var i = 0; i + 1 < xs.Count; i += 2)
-            {
-                var x0 = Math.Max(0, (int)Math.Ceiling((xs[i] - origin.X) / pitch) - X0);
-                var x1 = Math.Min(Width - 1, (int)Math.Floor((xs[i + 1] - origin.X) / pitch) - X0);
-                for (var x = x0; x <= x1; x++) yield return y * Width + x;
-            }
+            var x0 = Math.Max(0, (int)Math.Ceiling((from - origin.X) / pitch) - X0);
+            var x1 = Math.Min(Width - 1, (int)Math.Floor((to - origin.X) / pitch) - X0);
+            for (var x = x0; x <= x1; x++) yield return y * Width + x;
         }
     }
 
@@ -291,6 +278,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
             // Two tracks side by side cannot turn back at a via either.
             var before = steer is not null && from is >= 16 and < 255 ? _from[(from - 16) * _cells + cell] : from;
             var history = _history[slot];
+            var toll = _tolls[slot];
             for (var d = 0; d < 8; d++)
             {
                 int nx = x + Dx[d], ny = y + Dy[d];
@@ -313,7 +301,8 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
                     bend = turn * 0.4f * step;
                 }
                 var length = (d & 1) == 0 ? step : step * 1.41421f;
-                var past = history[((Y0 + ny) >> 1) * historyWidth + ((X0 + nx) >> 1)];
+                var place = ((Y0 + ny) >> 1) * historyWidth + ((X0 + nx) >> 1);
+                var past = history[place] + (toll is null ? 0 : toll[place]);
                 var cost = g + length * ((d & 1) != 0 ? 1.05f : (d & 3) == 0 ? across[slot] : along[slot]) * (1 + past) + bend;
                 if ((_soft[at] & bit) != 0) cost += congestion * length;
                 if (cost >= _g[next]) continue;

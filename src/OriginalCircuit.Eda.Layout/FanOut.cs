@@ -1,0 +1,146 @@
+using OriginalCircuit.Eda.Enums;
+using OriginalCircuit.Eda.Models.Pcb;
+using OriginalCircuit.Eda.Primitives;
+
+namespace OriginalCircuit.Eda.Layout;
+
+/// <summary>Which pads of a part to lead to vias.</summary>
+public sealed record FanOutOptions
+{
+    /// <summary>How many rows of pads from the part's edge can be left without a via, since tracks reach them. Supply pads always get one.</summary>
+    public int OpenRows { get; init; } = 2;
+
+    /// <summary>How far a via may be from its pad's centre.</summary>
+    public Coord Reach { get; init; } = Coord.FromMm(1.5);
+
+    /// <summary>The pads to look at; null for all of the part's surface pads.</summary>
+    public Func<IPcbPad, bool>? Pads { get; init; }
+}
+
+/// <summary>A pad that could not be led to a via.</summary>
+/// <param name="Pad">The pad.</param>
+/// <param name="Reason">Why.</param>
+public sealed record RefusedPad(IPcbPad Pad, string Reason);
+
+/// <summary>The short tracks and vias to add. Nothing is on the board until <see cref="Apply"/>.</summary>
+/// <param name="Tracks">The tracks.</param>
+/// <param name="Vias">The vias.</param>
+/// <param name="Refused">The pads with no room for a via.</param>
+public sealed record FanOutResult(IReadOnlyList<RoutedTrack> Tracks, IReadOnlyList<RoutedVia> Vias, IReadOnlyList<RefusedPad> Refused)
+{
+    /// <summary>Puts the tracks and vias on the board.</summary>
+    /// <param name="board">The board.</param>
+    /// <returns>What was added.</returns>
+    public IReadOnlyList<object> Apply(IPcbDocument board) => new RoutingResult(Tracks, Vias, [], 0, 0).Apply(board);
+}
+
+/// <summary>
+/// Leads pads to vias beside them before the rest of a board is routed, so that the pads in the middle of a part keep a way
+/// out: for ball grids, and for the supply pads of any part.
+/// </summary>
+public static class FanOut
+{
+    /// <summary>Finds a via for each pad that needs one.</summary>
+    /// <param name="board">The board.</param>
+    /// <param name="part">The part.</param>
+    /// <param name="options">Which pads; null for the defaults.</param>
+    /// <returns>The tracks and vias, all within the rules, and the pads there was no room beside.</returns>
+    public static FanOutResult Plan(IPcbDocument board, IPcbComponent part, FanOutOptions? options = null) => Plan(board, [part], options);
+
+    /// <summary>Finds a via for each pad that needs one, for several parts.</summary>
+    /// <param name="board">The board.</param>
+    /// <param name="parts">The parts, the most important first.</param>
+    /// <param name="options">Which pads; null for the defaults.</param>
+    /// <returns>The tracks and vias, all within the rules, and the pads there was no room beside.</returns>
+    public static FanOutResult Plan(IPcbDocument board, IReadOnlyList<IPcbComponent> parts, FanOutOptions? options = null)
+    {
+        options ??= new FanOutOptions();
+        var probe = new ClearanceProbe(board);
+        var layout = probe.Board;
+        var counts = board.Pads.Where(p => p.NetName is not null).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var islands = new Dictionary<string, List<List<CopperShape>>>(StringComparer.OrdinalIgnoreCase);
+        var tracks = new List<RoutedTrack>();
+        var vias = new List<RoutedVia>();
+        var refused = new List<RefusedPad>();
+        foreach (var part in parts)
+        {
+            var pads = part.Pads.Select(p => (Pad: p, Shape: p.NetName is { } n ? layout.ByNet[n].FirstOrDefault(s => ReferenceEquals(s.Source, p)) : null, At: Pt.Of(p.Location))).ToList();
+            if (pads.Count == 0) continue;
+            var middle = new Pt((pads.Min(p => p.At.X) + pads.Max(p => p.At.X)) / 2, (pads.Min(p => p.At.Y) + pads.Max(p => p.At.Y)) / 2);
+            // From the middle out: the inner pads have the fewest ways to go.
+            foreach (var (pad, shape, at) in pads.OrderBy(p => Math.Round(NetGraph.Length(p.At, middle))).ThenBy(p => p.At.Y).ThenBy(p => p.At.X))
+            {
+                if (shape is not { Kind: PcbScopeTest.SmdPad } || pad.NetName is not { } net || options.Pads?.Invoke(pad) == false || counts[net] < 2 && !layout.Planes.ContainsValue(net)) continue;
+                var supply = layout.Rules.RoleOf(net) is NetRole.Ground or NetRole.Power;
+                if (!supply && Depth(at) < options.OpenRows) continue;
+                // One that is joined to a via or another pad already has its way out.
+                if (!islands.TryGetValue(net, out var pieces)) islands[net] = pieces = BoardConnectivity.Islands(layout, net, []);
+                if (pieces.First(i => i.Any(s => ReferenceEquals(s.Source, pad))).Any(s => s.Source is IPcbVia or IPcbPad && !ReferenceEquals(s.Source, pad))) continue;
+                if (Lead(pad, shape, at, net) is { } why) refused.Add(new RefusedPad(pad, why));
+            }
+
+            // How many pads are between a place and the edge of the part, the nearest way out.
+            int Depth(Pt at)
+            {
+                var half = 0.2 * LayoutBoard.Millimetre;
+                int left = 0, right = 0, up = 0, down = 0;
+                foreach (var (_, _, p) in pads)
+                {
+                    double dx = p.X - at.X, dy = p.Y - at.Y;
+                    if (Math.Abs(dy) < half) { if (dx < -half) left++; else if (dx > half) right++; }
+                    if (Math.Abs(dx) < half) { if (dy < -half) down++; else if (dy > half) up++; }
+                }
+                return Math.Min(Math.Min(left, right), Math.Min(up, down));
+            }
+
+            string? Lead(IPcbPad pad, CopperShape shape, Pt at, string net)
+            {
+                var size = layout.Rules.ViaSize(net);
+                Coord diameter = size?.Diameter.Preferred ?? Coord.FromMm(0.6), hole = size?.Hole.Preferred ?? Coord.FromMm(0.3);
+                var rule = layout.Rules.TrackWidth(net, shape.Layer);
+                double w = shape.MaxX - shape.MinX, h = shape.MaxY - shape.MinY;
+                // No wider than the pad.
+                var width = Coord.FromRaw((int)Math.Max(rule?.Min.ToRaw() ?? 0, Math.Min(rule?.Preferred.ToRaw() ?? 0.2 * LayoutBoard.Millimetre, Math.Min(w, h))));
+                // Round pads lead off slantwise, between the rows; long ones along their length. Either way out from the middle first.
+                var from = at - middle;
+                var way = w > 1.5 * h ? new Pt(Math.Sign(from.X), 0) : h > 1.5 * w ? new Pt(0, Math.Sign(from.Y)) : new Pt(from.X < 0 ? -1 : 1, from.Y < 0 ? -1 : 1);
+                var heading = Math.Atan2(way.Y, way.X) * 180 / Math.PI;
+                var step = 0.05 * LayoutBoard.Millimetre;
+                var places = new List<(double Cost, Pt At)>();
+                double Off(double angle) => Math.Abs(((angle - heading) % 360 + 540) % 360 - 180);
+                // Half way to another pad is as far from the pads between as can be.
+                foreach (var (_, _, p) in pads)
+                    if (NetGraph.Length(p, at) / 2 is var half && half > 1 && half <= options.Reach.ToRaw())
+                        places.Add((half * (1 + Off(Math.Atan2(p.Y - at.Y, p.X - at.X) * 180 / Math.PI) / 360) - step, (p + at) * 0.5));
+                for (var r = diameter.ToRaw() / 2.0 + Math.Min(w, h) / 2; r <= options.Reach.ToRaw(); r += step)
+                    for (var k = 0; k < 24; k++)
+                    {
+                        var angle = k * 15.0;
+                        places.Add((r * (1 + Off(angle) / 360) + (k % 3 == 0 ? 0 : step), at + new Pt(r, 0).Rotate(angle)));
+                    }
+                string? why = null;
+                foreach (var (_, place) in places.OrderBy(p => p.Cost))
+                {
+                    var disc = new CopperShape { Source = pads, Kind = PcbScopeTest.Via, Layer = shape.Layer, Net = net, Lines = [(place, place)], Radius = diameter.ToRaw() / 2.0 }.Measure();
+                    if (CopperShape.Gap(disc, shape, 1).Gap < 0) continue;      // on the pad it would draw the solder away
+                    if (probe.Via(place.ToCoordPoint(), diameter, hole, net) is { Count: > 0 } hits)
+                    {
+                        why ??= $"The via would be too near {hits[0].Description}.";
+                        continue;
+                    }
+                    if (probe.Track(pad.Location, place.ToCoordPoint(), width, shape.Layer, net).Count > 0) continue;
+                    if (layout.Index.Near(disc, 1).ToList().Any(s => s.Kind == PcbScopeTest.SmdPad && !ReferenceEquals(s.Source, pad) && CopperShape.Gap(disc, s, 1).Gap <= 0)) continue;
+                    var via = new RoutedVia(net, place.ToCoordPoint(), diameter, hole, layout.Copper[0].Id, layout.Copper[^1].Id);
+                    var track = new RoutedTrack(net, shape.Layer, pad.Location, place.ToCoordPoint(), width);
+                    probe.Add(via);
+                    probe.Add(track);
+                    vias.Add(via);
+                    tracks.Add(track);
+                    return null;
+                }
+                return why ?? "There is no room for a track to a via.";
+            }
+        }
+        return new FanOutResult(tracks, vias, refused);
+    }
+}

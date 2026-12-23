@@ -27,7 +27,17 @@ result.Apply(board);   // nothing is on the board until now
 - Every step a track takes is measured against the true shapes, so fine-pitch pads need not lie on the grid.
 - Vias go through the whole board. One in a small pad is a last resort (`ViaInPad`).
 - What cannot be joined is reported with what walls it in.
+- `ForNet` gives a net its own layers and place in the order. `Areas` makes parts of the board dearer, or shuts them, for some nets
+  or all: digital nets out of the analogue corner, for one. Tracks with a controlled impedance keep over supply copper, and so off
+  the splits between pours, unless the way round is much longer (`ReferenceGapCost`).
 - The same board and options give the same result every time, unless a time limit cuts it short.
+
+Large parts are best led out first. `FanOut` gives each pad in the middle of a ball grid, and each supply pad, a via of its own beside it:
+
+```csharp
+var fan = FanOut.Plan(board, part);     // fan.Refused says which pads there was no room beside
+fan.Apply(board);
+```
 
 Poured copper is not in the way, since it is poured again round the new tracks. That can cut off pads the pour used to reach, so
 a board with zones is routed and poured in turn until all is joined:
@@ -153,6 +163,21 @@ result.Apply(board);                                      // then pour the zones
 - A differential pair is lengthened as one: both tracks keep their gap and gain the same. The two nets are evened out where one of
   them runs alone first, then by low bows away from the other.
 - A net's own length rule is never exceeded. What could not be matched is listed with the reason.
+
+## Views
+
+`BoardView` draws part of a board, and nothing outside it, on any `IRenderContext`:
+
+```csharp
+var view = new BoardView(board, new BoardViewOptions
+{
+    Area = new CoordRect(from, to), Scale = 40, Layers = [1, 2], Highlight = ["USB_P", "USB_N"], ShowRatsnest = true,
+    Marks = ClearanceCheck.Run(board).Select(v => new ViewMark(v.At)).ToList(),
+});
+await new RasterRenderer().RenderAsync(view.Draw, "area.png", new RenderOptions { Width = view.Width, Height = view.Height });
+```
+
+`Ratsnest.Find(board)` lists the shortest connections still to be made.
 
 ## Building
 

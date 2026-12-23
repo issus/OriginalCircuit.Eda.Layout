@@ -51,8 +51,42 @@ public sealed record RoutingOptions
     /// </summary>
     public Func<object, bool>? MayMove { get; init; }
 
+    /// <summary>What to do otherwise for some nets; null, or a null answer, for nothing. See also <see cref="Areas"/>.</summary>
+    public Func<string, NetRouting?>? ForNet { get; init; }
+
+    /// <summary>Areas nets are to stay out of, or go through only where the way round is much longer.</summary>
+    public IReadOnlyList<RoutingArea> Areas { get; init; } = [];
+
+    /// <summary>
+    /// How many times as dear a track of a differential pair, or of a net with a controlled impedance, is where no supply copper
+    /// lies on a layer next to it. This keeps such tracks from crossing the splits between pours. 1 to pay no heed.
+    /// </summary>
+    public double ReferenceGapCost { get; init; } = 5;
+
     /// <summary>When to stop improving and settle for what can be kept; null for no limit.</summary>
     public TimeSpan? TimeLimit { get; init; }
+}
+
+/// <summary>How to route one net where it is to differ from the others.</summary>
+public sealed record NetRouting
+{
+    /// <summary>The layers to route it on, by id, in place of <see cref="RoutingOptions.Layers"/>; null for those. Its rules still hold.</summary>
+    public IReadOnlyCollection<int>? Layers { get; init; }
+
+    /// <summary>When it is routed: lower goes first.</summary>
+    public int Order { get; init; }
+}
+
+/// <summary>An area that is dearer to route in.</summary>
+/// <param name="Outline">Its corners.</param>
+/// <param name="Cost">How many times as dear a track is in it; infinity for not at all, which leaves pads in it out of reach.</param>
+public sealed record RoutingArea(IReadOnlyList<CoordPoint> Outline, double Cost)
+{
+    /// <summary>The layers it is on, by id; null for all.</summary>
+    public IReadOnlyCollection<int>? Layers { get; init; }
+
+    /// <summary>The nets it is for, such as the digital ones for an analogue area; null for all.</summary>
+    public Func<string, bool>? AppliesTo { get; init; }
 }
 
 /// <summary>Whether vias may touch the surface pads of their net.</summary>

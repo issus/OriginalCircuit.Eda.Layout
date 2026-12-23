@@ -51,6 +51,7 @@ public sealed partial class Autorouter
         public List<List<CopperShape>> Islands { get; set; } = [];
         public Dictionary<object, RoutingFailure> Failures { get; } = new(ReferenceEqualityComparer.Instance);   // by a pad of the piece that could not be joined
         public double Order { get; set; }
+        public int Turn { get; init; }                              // what was asked for: lower goes first
         public PairPlan? Pair { get; set; }
     }
 
@@ -95,7 +96,7 @@ public sealed partial class Autorouter
         _gridWidth = (int)Math.Ceiling((maxX - _origin.X) / _pitch) + 1;
         _gridHeight = (int)Math.Ceiling((maxY - _origin.Y) / _pitch) + 1;
         _search = new GridSearch(_pitch, _origin, _gridWidth, _gridHeight);
-        foreach (var layer in _layers) _history[layer] = new float[((_gridWidth + 1) / 2) * ((_gridHeight + 1) / 2 + 1)];
+        foreach (var layer in _nets.Values.SelectMany(n => n.Layers).Union(_layers)) _history[layer] = new float[((_gridWidth + 1) / 2) * ((_gridHeight + 1) / 2 + 1)];
     }
 
     // The signal layers, less inner ones most of whose area one net's copper fills: those are planes in all but name.
@@ -111,7 +112,8 @@ public sealed partial class Autorouter
     private NetPlan Plan(string net)
     {
         var layers = new List<(int Layer, double Width, double Min)>();
-        foreach (var layer in _layers.Where(l => _rules.MayRoute(net, l)))
+        var asked = _options.ForNet?.Invoke(net);
+        foreach (var layer in (asked?.Layers is { } own ? _board.Signal.Where(own.Contains) : _layers).Where(l => _rules.MayRoute(net, l)))
         {
             if (_rules.PairGap(net, layer)?.Width is { } side) layers.Add((layer, side.Preferred.ToRaw(), side.Min.ToRaw()));
             else if (_rules.TrackWidth(net, layer) is { } w) layers.Add((layer, w.Preferred.ToRaw(), w.Min.ToRaw()));
@@ -128,7 +130,7 @@ public sealed partial class Autorouter
         return new NetPlan
         {
             Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Widths = layers.Select(l => l.Width).ToArray(), MinWidths = layers.Select(l => l.Min).ToArray(),
-            ViaDiameter = diameter, ViaHole = hole,
+            ViaDiameter = diameter, ViaHole = hole, Turn = asked?.Order ?? 0,
         };
     }
 
@@ -165,7 +167,7 @@ public sealed partial class Autorouter
         PlanPairs(work);
         // Pairs first, since they need the most room; then short nets, which have the fewest ways to go.
         List<NetPlan> Sorted(IEnumerable<NetPlan> nets) => nets.Select(n => n.Pair?.P ?? n).Distinct()
-            .OrderBy(n => n.Pair is null).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
+            .OrderBy(n => n.Pair is { } two ? Math.Min(two.P.Turn, two.N.Turn) : n.Turn).ThenBy(n => n.Pair is null).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
         var lifted = work.SelectMany(n => n.Routes).ToList();
         var todo = Sorted(work.Where(n => Open(n).Count > 1));
         int pass = 0, conflicts = 0;
@@ -450,7 +452,7 @@ public sealed partial class Autorouter
     private void Draw(NetPlan net, double[] widths, double viaRadius, double holeRadius, double left, double bottom, double right, double top, PairPlan? pair = null)
     {
         int Cell(double v, double o) => (int)Math.Clamp((v - o) / _pitch, -1e6, 1e6);
-        _search.Begin(Cell(left, _origin.X), Cell(bottom, _origin.Y), Cell(right, _origin.X), Cell(top, _origin.Y), net.Layers, net.Layers.Select(l => _history[l]).ToArray());
+        _search.Begin(Cell(left, _origin.X), Cell(bottom, _origin.Y), Cell(right, _origin.X), Cell(top, _origin.Y), net.Layers, net.Layers.Select(l => _history[l]).ToArray(), net.Layers.Select(l => Tolls(net.Net, l)).ToArray());
         var reach = _rules.LargestClearance + Math.Max(viaRadius, widths.Max() / 2) + 2 * _pitch;
         var (x0, y0, x1, y1) = _search.Bounds;
 
@@ -755,6 +757,7 @@ public sealed partial class Autorouter
                     if (direct > length + 1 || direct > length - 1 && corners >= j - i - 1) continue;
                     if (result.Count > 1 && Sharp(result[^2], a, Distance(a, c) < 1 ? b : c) || j + 1 < points.Count && Sharp(Distance(c, b) < 1 ? a : c, b, points[j + 1])) continue;
                     if (!Free(net, layer, a, c, width, true) || !Free(net, layer, c, b, width, true)) continue;
+                    if (Tolls(net.Net, layer) is { } tolls && Toll(tolls, a, c) + Toll(tolls, c, b) > Enumerable.Range(i, j - i).Sum(k => Toll(tolls, points[k], points[k + 1])) + 0.5 * _pitch) continue;
                     (next, corner) = (j, c);
                     break;
                 }

@@ -239,21 +239,8 @@ public static class CurrentCheck
             (x0, y0) = (x0 + (x1 - x0 - (width - 1) * pitch) / 2, y0 + (y1 - y0 - (height - 1) * pitch) / 2);
             var node = new int[width * height];
             Array.Fill(node, -1);
-            var rows = new List<double>[height];
-            foreach (var (a, b) in area.Edges)
-            {
-                if (a.Y == b.Y) continue;
-                var from = Math.Max(0, (int)Math.Ceiling((Math.Min(a.Y, b.Y) - y0) / pitch));
-                var to = Math.Min(height - 1, (int)Math.Ceiling((Math.Max(a.Y, b.Y) - y0) / pitch) - 1);
-                for (var y = from; y <= to; y++) (rows[y] ??= []).Add(a.X + (b.X - a.X) * (y0 + y * pitch - a.Y) / (b.Y - a.Y));
-            }
-            for (var y = 0; y < height; y++)
-            {
-                if (rows[y] is not { } xs) continue;
-                xs.Sort();
-                for (var i = 0; i + 1 < xs.Count; i += 2)
-                    for (var x = Math.Max(0, (int)Math.Ceiling((xs[i] - x0) / pitch)); x <= Math.Min(width - 1, (int)Math.Floor((xs[i + 1] - x0) / pitch)); x++) node[y * width + x] = NewNode();
-            }
+            foreach (var (y, from, to) in area.Rows(y0, pitch, height))
+                for (var x = Math.Max(0, (int)Math.Ceiling((from - x0) / pitch)); x <= Math.Min(width - 1, (int)Math.Floor((to - x0) / pitch)); x++) node[y * width + x] = NewNode();
 
             // Straight and slanting pipes sized so that a cut in any direction counts for its length.
             var density = _current / WidthFor(_current, pour.Layer) * pitch;

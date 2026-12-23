@@ -55,6 +55,25 @@ internal sealed class CopperArea
         return inside;
     }
 
+    // The stretches of rows, a pitch apart from y0 up, that are inside.
+    public IEnumerable<(int Row, double From, double To)> Rows(double y0, double pitch, int count)
+    {
+        var rows = new List<double>?[count];
+        foreach (var (a, b) in Edges)
+        {
+            if (a.Y == b.Y) continue;
+            var from = Math.Max(0, (int)Math.Ceiling((Math.Min(a.Y, b.Y) - y0) / pitch));
+            var to = Math.Min(count - 1, (int)Math.Ceiling((Math.Max(a.Y, b.Y) - y0) / pitch) - 1);
+            for (var y = from; y <= to; y++) (rows[y] ??= []).Add(a.X + (b.X - a.X) * (y0 + y * pitch - a.Y) / (b.Y - a.Y));
+        }
+        for (var y = 0; y < count; y++)
+        {
+            if (rows[y] is not { } xs) continue;
+            xs.Sort();
+            for (var i = 0; i + 1 < xs.Count; i += 2) yield return (y, xs[i], xs[i + 1]);
+        }
+    }
+
     // How near a shape's copper comes to this area's edges, looking no further than reach (beyond, MaxValue).
     public (double Gap, Pt At) GapToEdges(CopperShape shape, double reach)
     {
