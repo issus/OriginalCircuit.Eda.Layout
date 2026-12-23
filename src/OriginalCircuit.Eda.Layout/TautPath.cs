@@ -7,7 +7,8 @@ internal static class TautPath
     // A peg: which side of the way it is on (1 left, -1 right), and how far from it to keep. What is across from it, where the way
     // passes between two, tells on which side it was passed when that is not plain from the peg alone. The gate says when it is
     // passed; one that is passed for a while is there at each gate in that time.
-    public readonly record struct Peg(Pt At, double Distance, int Side, Pt? Across, int Gate);
+    // One that is a corner of something else beside the way (loose) does not lie at the gate itself.
+    public readonly record struct Peg(Pt At, double Distance, int Side, Pt? Across, int Gate, bool Loose = false);
 
     private readonly record struct Contact(int From, int To, Pt At, double Distance, int Side, int Peg);
 
@@ -31,6 +32,7 @@ internal static class TautPath
         for (var step = 0; step < 60; step++)
         {
             var worst = (Amount: 2.0, After: -1, Peg: -1);
+            var rounds = contacts.Select((c, i) => i > 0 && i < contacts.Count - 1 ? Round(i) : default).ToList();
             for (var i = 0; i + 1 < contacts.Count; i++)
             {
                 var (a, b) = (contacts[i], contacts[i + 1]);
@@ -39,8 +41,11 @@ internal static class TautPath
                     foreach (var k in byGate[g] ?? [])
                     {
                         if (Same(a, pegs[k]) || Same(b, pegs[k])) continue;
+                        // What it passes while it goes round one of the two it does not pass on the straight piece.
+                        if (pegs[k].Side != a.Side && rounds[i].Passed?.TryGetValue(g, out var gone) == true && gone < rounds[i].Turn - 0.01) continue;
+                        if (pegs[k].Side != b.Side && rounds[i + 1].Passed?.TryGetValue(g, out var yet) == true && yet > 0.01) continue;
                         // While it is passing one it bends round, what lies across from that need only be far enough away.
-                        if (Lack(p, q, pegs[k], g > a.To && g < b.From) is var lack && lack > worst.Amount) worst = (lack, i, k);
+                        if (Lack(p, q, pegs[k], !pegs[k].Loose && g > a.To && g < b.From) is var lack && lack > worst.Amount) worst = (lack, i, k);
                     }
             }
             if (worst.Amount < best.Lack) best = (worst.Amount, contacts.ToList());
@@ -59,10 +64,39 @@ internal static class TautPath
                 Pt u = Unit(a, b), v = Unit(c, d);
                 if (Cross(u, v) * contacts[i].Side >= -1e-9 || u.X * v.X + u.Y * v.Y < -0.5) { i++; continue; }
                 contacts.RemoveAt(i);
+                // What is left on both sides of it may be the same one, bent round before and after.
+                if (contacts[i - 1].Peg >= 0 && contacts[i].Peg >= 0 && contacts[i - 1].Side == contacts[i].Side && contacts[i - 1].At == contacts[i].At)
+                {
+                    var (one, two) = (contacts[i - 1], contacts[i]);
+                    contacts[i - 1] = (one.Distance >= two.Distance ? one : two) with { From = Math.Min(one.From, two.From), To = Math.Max(one.To, two.To) };
+                    contacts.RemoveAt(i);
+                }
                 i = Math.Max(1, i - 1);
             }
         }
         contacts = best.Contacts;
+
+        // How far a contact is gone round in all, and by when each gate it is at is passed: angles from where it is first touched.
+        (double Turn, Dictionary<int, double> Passed) Round(int i)
+        {
+            var c = contacts[i];
+            var (a, b) = Tangent(contacts[i - 1], c);
+            var (d, e) = Tangent(c, contacts[i + 1]);
+            var turn = Turned(Unit(a, b), Unit(d, e), c.Side) * c.Side;
+            var passed = new Dictionary<int, double>();
+            // Where it is touched first is a quarter turn behind the way it comes.
+            Pt u = Unit(a, b), last = new(c.Side * u.Y, -c.Side * u.X);
+            double at = 0;
+            for (var g = c.From; g <= c.To; g++)
+            {
+                if (byGate[g]?.FirstOrDefault(o => pegs[o].At == c.At && pegs[o].Side == c.Side && pegs[o].Across is not null, -1) is not (>= 0 and var k)) continue;
+                var way = Unit(c.At, pegs[k].Across!.Value);
+                at += Math.Atan2(Cross(last, way), last.X * way.X + last.Y * way.Y) * c.Side;
+                last = way;
+                passed[g] = at;
+            }
+            return (turn, passed);
+        }
 
         bends = contacts.Skip(1).SkipLast(1).Select(c => c.Peg).ToList();
         var way = new List<Pt> { from };
@@ -71,7 +105,7 @@ internal static class TautPath
             var (a, b) = Tangent(contacts[i - 1], contacts[i]);
             var (c, d) = Tangent(contacts[i], contacts[i + 1]);
             Pt u = Unit(a, b), v = Unit(c, d);
-            var turn = Math.Atan2(u.X * v.Y - u.Y * v.X, u.X * v.X + u.Y * v.Y);
+            var turn = Turned(u, v, contacts[i].Side);
             var corners = Math.Max(1, (int)Math.Ceiling(Math.Abs(turn) / (50 * Math.PI / 180)));
             var each = turn / corners;
             var (at, r, side) = (contacts[i].At, contacts[i].Distance, contacts[i].Side);
@@ -139,6 +173,13 @@ internal static class TautPath
         }
         contacts.Add(end);
         return contacts;
+    }
+
+    // The turn from one way to another. More than half way round looks like a sharp turn the other way.
+    private static double Turned(Pt u, Pt v, int side)
+    {
+        var turn = Math.Atan2(Cross(u, v), u.X * v.X + u.Y * v.Y);
+        return turn * side < -2 ? turn + side * 2 * Math.PI : turn;
     }
 
     private static double Cross(Pt a, Pt b) => a.X * b.Y - a.Y * b.X;

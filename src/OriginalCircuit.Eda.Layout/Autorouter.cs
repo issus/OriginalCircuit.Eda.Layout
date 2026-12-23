@@ -159,9 +159,11 @@ public sealed partial class Autorouter
         var clock = Stopwatch.StartNew();
         var skipped = new List<RoutingFailure>();
         var work = new List<NetPlan>();
+        var before = 0;
         foreach (var net in _nets.Values)
         {
             net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
+            before += Math.Max(0, Open(net).Count - 1);
             if (Open(net).Count < 2)
             {
                 // Joined, but it may have to make way.
@@ -234,6 +236,7 @@ public sealed partial class Autorouter
 
         foreach (var net in work) Straighten(net);
         foreach (var net in work) Widen(net);
+        foreach (var net in _nets.Values) net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
         var made = work.SelectMany(n => n.Routes).Where(r => r.Originals is null).ToList();
         var lost = lifted.Where(r => !r.Net.Routes.Contains(r)).SelectMany(r => r.Originals!).ToList();
         // What is there already need not be laid again.
@@ -245,7 +248,7 @@ public sealed partial class Autorouter
         return new RoutingResult(tracks, made.SelectMany(r => r.Vias).ToList(), skipped.Concat(work.SelectMany(n => n.Failures.Values)).ToList(), made.Count, pass)
         {
             Pairs = _pairs.Where(p => p.P.Routes.Concat(p.N.Routes).Any(r => r.Originals is null)).Select(Report).ToList(),
-            Removed = lost,
+            Removed = lost, OpenBefore = before, OpenAfter = _nets.Values.Sum(n => Math.Max(0, Open(n).Count - 1)),
         };
     }
 
@@ -310,7 +313,7 @@ public sealed partial class Autorouter
         var joined = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // What each round took out again: two nets that push each other out of one place would do so in every round.
         var fought = new List<object>();
-        var unjoined = int.MaxValue;
+        int unjoined = int.MaxValue, vain = 0;
         pour();
         for (var round = 0; round < rounds; round++)
         {
@@ -328,6 +331,14 @@ public sealed partial class Autorouter
                 if (more) continue;
                 break;
             }
+            if (results.Count > 0 && result.Removed.Count > 0 && result.OpenAfter >= result.OpenBefore)
+            {
+                // It only moved things about. The board stays as it is; another way may be found when what was fought over is dearer.
+                fought.AddRange(result.Removed);
+                if (++vain < 3 || more) continue;
+                break;
+            }
+            vain = 0;
             results.Add(result);
             unjoined = result.Failures.Count;
             if (result.Connections == 0 && result.Removed.Count == 0)

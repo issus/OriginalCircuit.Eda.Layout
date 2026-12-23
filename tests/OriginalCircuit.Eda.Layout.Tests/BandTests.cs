@@ -137,6 +137,28 @@ public sealed class BandTests
     [InlineData(6)]
     [InlineData(7)]
     [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(11)]
+    [InlineData(12)]
+    [InlineData(13)]
+    [InlineData(14)]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(17)]
+    [InlineData(18)]
+    [InlineData(19)]
+    [InlineData(20)]
+    [InlineData(21)]
+    [InlineData(22)]
+    [InlineData(23)]
+    [InlineData(24)]
+    [InlineData(25)]
+    [InlineData(26)]
+    [InlineData(27)]
+    [InlineData(28)]
+    [InlineData(29)]
+    [InlineData(30)]
     public void What_is_not_joined_is_reported(int seed)
     {
         var random = new Random(seed);
@@ -203,5 +225,21 @@ public sealed class BandTests
         Assert.NotEmpty(narrow);
         Assert.All(narrow, t => Assert.InRange(Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()), 5, 11));
         Assert.Contains(result.Tracks, t => t.Width == Mm(0.5) && Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()) > 30);
+    }
+
+    [Fact]
+    public void A_ball_grid_is_led_out_to_a_connector()
+    {
+        // Eight by eight balls, 0.8 mm apart, each to a pin of two rows beside it, in an order that suits neither.
+        var board = new TestBoard(40, 30, 4);
+        for (var i = 0; i < 64; i++)
+        {
+            board.AddPad($"B{i}", 8 + i % 8 * 0.8, 12 + i / 8 * 0.8, 0.4, 0.4);
+            board.AddPad($"B{i}", 30 + i % 2 * 2.5, 3 + i / 2 * 0.75, 1.5, 0.4);
+        }
+        board.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.TrackWidth or PcbRuleConstraint.Clearance);
+        board.Rules.Add(new PcbDesignRule("Clearance", new PcbRuleConstraint.Clearance(Mm(0.1)), new PcbRuleScope.All()));
+        board.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.1), Mm(0.1), Mm(0.2))), new PcbRuleScope.All()));
+        RouteAndCheck(board, new RoutingOptions { DefaultClearance = Mm(0.1), DefaultViaDiameter = Mm(0.4), DefaultViaHole = Mm(0.2) });
     }
 }

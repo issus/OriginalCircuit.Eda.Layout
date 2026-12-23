@@ -205,6 +205,10 @@ public sealed record RoutingResult(IReadOnlyList<RoutedTrack> Tracks, IReadOnlyL
     /// <summary>The tracks and vias to take off the board (see <see cref="RoutingOptions.MayMove"/>).</summary>
     public IReadOnlyList<object> Removed { get; init; } = [];
 
+    // How many pieces of nets were still to be joined before and after, by what routing can see.
+    internal int OpenBefore { get; init; }
+    internal int OpenAfter { get; init; }
+
     /// <summary>The differential pairs routed, with how much of each runs side by side.</summary>
     public IReadOnlyList<RoutedPair> Pairs { get; init; } = [];
 

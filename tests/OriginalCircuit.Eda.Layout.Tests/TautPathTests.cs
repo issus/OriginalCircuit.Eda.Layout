@@ -52,4 +52,18 @@ public sealed class TautPathTests
         Assert.All(way.Zip(way.Skip(1), way.Skip(2)), s => Assert.True(Turn(s.First, s.Second, s.Third) * side > 0, string.Join(" ", way)));
         Assert.All(way.Zip(way.Skip(1)), s => Assert.True(s.Second.X > s.First.X, string.Join(" ", way)));
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void A_way_may_turn_more_than_half_round(int side)
+    {
+        // From above to the right past below a peg, round it and back over the top: 230 degrees in all.
+        Pt P(double x, double y) => new(x, y * side);
+        TautPath.Peg[] At(double x, double y, int gate) => [new(P(0, 0), 500, side, P(x, y), gate), new(P(x, y), 100, -side, P(0, 0), gate)];
+        var way = TautPath.Find(P(-7000, 6500), P(-6000, 400), [.. At(-9000, -5000, 0), .. At(0, -9000, 1), .. At(9000, 0, 2), .. At(0, 9000, 3)]);
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, P(0, 0), P(0, 0)).D > 499, string.Join(" ", way)));
+        Assert.Contains(way, p => p.X > 400);
+        Assert.All(way.Zip(way.Skip(1), way.Skip(2)), s => Assert.True(Turn(s.First, s.Second, s.Third) * side > 0, string.Join(" ", way)));
+    }
 }
