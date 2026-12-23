@@ -96,12 +96,15 @@ public static class FanOut
             {
                 var diameter = layout.Rules.ViaSize(pad.NetName!)?.Diameter.Preferred ?? Coord.FromMm(0.6);
                 if (Math.Min(pad.Size.X.ToRaw(), pad.Size.Y.ToRaw()) >= options.WidePad * diameter.ToRaw() && !layout.Holes.Any(h => h.IsPlated && layout.ByNet[pad.NetName!].First(s => ReferenceEquals(s.Source, pad)) is var on
-                    && Pt.Of(h.Start) is var at && at.X > on.MinX && at.X < on.MaxX && at.Y > on.MinY && at.Y < on.MaxY)) filled.AddRange(stitcher.Stitch(pad).Vias);
+                    && Pt.Of(h.Start) is var at && at.X > on.MinX && at.X < on.MaxX && at.Y > on.MinY && at.Y < on.MaxY)) filled.AddRange(stitcher.Stitch(pad, new StitchOptions { Pitch = Coord.FromRaw(Math.Max(2 * diameter.ToRaw(), StitchPitch.ToRaw())) }).Vias);
             }
         }
         var rest = Plan(board, parts, options with { Pads = HasCopper }, filled);
         return rest with { Vias = [.. filled, .. rest.Vias] };
     }
+
+    // Vias in one pad nearer together than this share each other's heat and current, and only take its solder.
+    private static readonly Coord StitchPitch = Coord.FromMm(1.1);
 
     /// <summary>Finds a via for each pad that needs one, for several parts.</summary>
     /// <param name="board">The board.</param>

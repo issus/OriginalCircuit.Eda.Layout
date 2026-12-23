@@ -102,6 +102,13 @@ public static class CurrentCheck
     internal static double WidthFor(LayoutBoard board, double amperes, int layer, CurrentOptions options) =>
         Math.Pow(amperes / Factor(IsOutside(board, layer), options), 1 / 0.725) / SquareMils / Thickness(board, layer, options) * LayoutBoard.Millimetre;
 
+    // What a via carries, in amperes.
+    internal static double ViaCarries(Coord hole, CurrentOptions options)
+    {
+        var plating = options.ViaPlating.ToMm();
+        return Factor(true, options) * Math.Pow(Math.PI * (hole.ToMm() - plating) * plating * SquareMils, 0.725);
+    }
+
     // A net's copper as pipes. Pads and vias are places, each layer of a via its own, and pours a fine mesh.
     private sealed class CopperFlow
     {
@@ -168,11 +175,7 @@ public static class CurrentCheck
 
         private double WidthFor(double amperes, int layer) => CurrentCheck.WidthFor(_board, amperes, layer, _options);
 
-        private double ViaCarries(Coord hole)
-        {
-            var plating = _options.ViaPlating.ToMm();
-            return Factor(true) * Math.Pow(Math.PI * (hole.ToMm() - plating) * plating * SquareMils, 0.725);
-        }
+        private double ViaCarries(Coord hole) => CurrentCheck.ViaCarries(hole, _options);
 
         private void AddWays(NetGraph.Node node)
         {
