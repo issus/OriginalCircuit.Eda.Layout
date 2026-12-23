@@ -213,7 +213,7 @@ public sealed partial class Autorouter
                         var from = _search.Centre(_search.Split(node).Cell) - port.Middle;
                         return way * (dx * from.X + dy * from.Y) >= -_pitch && sign * (dx * port.Across.Y - dy * port.Across.X) >= 0.35 * length * Distance(port.Across, default);
                     }
-                    var end = _search.Run(starts.Select(s => (s.Key, s.Value)), 2 * (float)_options.ViaCost.ToMm(), InPadCost, congestion, Across(), Along(), _ct,
+                    var end = _search.Run(starts.Select(s => (s.Key, s.Value)), 2 * (float)ViaCost(pair.P.Net), InPadCost, congestion, Across(), Along(), _ct,
                         new Steering { GoalCost = goals, TurnSteps = (int)Math.Ceiling(1.5 * widths.Max() / _pitch), Leaves = (node, d) => Fits(a, node, d, 1), Arrives = (node, d) => Fits(b, node, d, -1) });
                     if (end >= 0 && _search.CostOf(end) + goals[end] is var cost && (best is null || cost < best.Value.Cost)) best = (cost, _search.PathTo(end), sign);
                 }

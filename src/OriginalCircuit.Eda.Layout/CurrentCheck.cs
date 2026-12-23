@@ -89,6 +89,19 @@ public static class CurrentCheck
         return ends.Select(e => flow.Between(from, e.Pads, name, e.Name)).OrderBy(p => p.Capacity).ThenBy(p => p.To, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    private const double SquareMils = 1 / (0.0254 * 0.0254);
+
+    private static double Thickness(LayoutBoard board, int layer, CurrentOptions options) =>
+        board.Board.Stackup.FirstOrDefault(s => s.Layer == layer && s.Thickness > Coord.Zero)?.Thickness.ToMm() ?? options.CopperThickness.ToMm();
+
+    private static double Factor(bool outside, CurrentOptions options) => (outside ? 0.048 : 0.024) * Math.Pow(options.TemperatureRise, 0.44);
+
+    private static bool IsOutside(LayoutBoard board, int layer) => layer == board.Copper[0].Id || layer == board.Copper[^1].Id;
+
+    // How wide copper has to be for a current, in raw units.
+    internal static double WidthFor(LayoutBoard board, double amperes, int layer, CurrentOptions options) =>
+        Math.Pow(amperes / Factor(IsOutside(board, layer), options), 1 / 0.725) / SquareMils / Thickness(board, layer, options) * LayoutBoard.Millimetre;
+
     // A net's copper as pipes. Pads and vias are places, each layer of a via its own, and pours a fine mesh.
     private sealed class CopperFlow
     {
@@ -144,18 +157,16 @@ public static class CurrentCheck
             return _to.Count - 2;
         }
 
-        private double Thickness(int layer) => _board.Board.Stackup.FirstOrDefault(s => s.Layer == layer && s.Thickness > Coord.Zero)?.Thickness.ToMm() ?? _options.CopperThickness.ToMm();
+        private double Thickness(int layer) => CurrentCheck.Thickness(_board, layer, _options);
 
-        private double Factor(bool outside) => (outside ? 0.048 : 0.024) * Math.Pow(_options.TemperatureRise, 0.44);
+        private double Factor(bool outside) => CurrentCheck.Factor(outside, _options);
 
-        private bool IsOutside(int layer) => layer == _board.Copper[0].Id || layer == _board.Copper[^1].Id;
-
-        private const double SquareMils = 1 / (0.0254 * 0.0254);
+        private bool IsOutside(int layer) => CurrentCheck.IsOutside(_board, layer);
 
         // What a track carries, and how wide one has to be.
         private double Carries(double width, int layer) => Factor(IsOutside(layer)) * Math.Pow(width / LayoutBoard.Millimetre * Thickness(layer) * SquareMils, 0.725);
 
-        private double WidthFor(double amperes, int layer) => Math.Pow(amperes / Factor(IsOutside(layer)), 1 / 0.725) / SquareMils / Thickness(layer) * LayoutBoard.Millimetre;
+        private double WidthFor(double amperes, int layer) => CurrentCheck.WidthFor(_board, amperes, layer, _options);
 
         private double ViaCarries(Coord hole)
         {

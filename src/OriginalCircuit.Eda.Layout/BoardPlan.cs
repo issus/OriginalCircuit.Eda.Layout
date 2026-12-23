@@ -402,7 +402,7 @@ public sealed class BoardPlan
         var slots = Enumerable.Range(0, _layers.Length).Where(i => (own is null || own.Contains(_layers[i])) && _rules.MayRoute(name, _layers[i]) && (_rules.For(name, _layers[i]).Width is not null || !_rules.HasWidthRule(name, _layers[i]))).ToArray();
         if (slots.Length == 0) return null;
         var role = _rules.RoleOf(name);
-        var fast = role is NetRole.Pair or NetRole.Controlled;
+        var fast = _rules.IsFast(name);
         // Signals keep off supply layers, and slow ones off those for fast ones; a net that has nothing else goes there all the same.
         if (role is not (NetRole.Power or NetRole.Ground) && own is null && slots.Where(i => _uses[_layers[i]] != LayerUse.Power).ToArray() is { Length: > 0 } apart) slots = apart;
         var quick = _uses.Values.Contains(LayerUse.HighSpeed);

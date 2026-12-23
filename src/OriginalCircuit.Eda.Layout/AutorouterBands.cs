@@ -60,7 +60,7 @@ public sealed partial class Autorouter
         var poured = _document.Zones.Select(z => z.NetName).OfType<string>().Concat(_board.Planes.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plans = work.Where(n => n.Pair is null && !poured.Contains(n.Net) && !HasTolls(n) && !n.Islands.Any(i => i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
         if (!relay && !plans.Any(n => Open(n).Count > 1)) return;
-        if (Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Bus?.Place ?? int.MaxValue).ThenBy(n => n.Bus?.Plans.IndexOf(n) ?? 0).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList(), relay) is not { } nets) return;
+        if (Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Bus?.Place ?? int.MaxValue).ThenBy(n => n.Bus?.Plans.IndexOf(n) ?? 0).ThenBy(n => !n.IsFast).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList(), relay) is not { } nets) return;
 
         var queue = new Queue<BandNet>(nets.Where(n => Groups(n).Count > 1));
         var waiting = new HashSet<BandNet>(queue);
@@ -674,6 +674,7 @@ public sealed partial class Autorouter
     {
         const double mm = LayoutBoard.Millimetre;
         var plan = net.Plan;
+        var change = ViaCost(plan.Net);
         var hops = new List<Hop>();
         var open = new PriorityQueue<int, double>();
         var done = new HashSet<(Sketch.Face, int)>();
@@ -738,7 +739,7 @@ public sealed partial class Autorouter
                 if (doneVias.Contains((x, y))) continue;
                 if (hop.Gap == 0)
                 {
-                    var more = Site(net, x, y) - _options.ViaCost.ToMm();
+                    var more = Site(net, x, y) - ViaCost(plan.Net);
                     if (!double.IsPositiveInfinity(more)) foreach (var other in ViasNear(net, x, y)) more += clean ? double.PositiveInfinity : Disturb(net, other);
                     if (!double.IsPositiveInfinity(more)) more += Squeezed(net, x, y, clean);
                     if (more > 0)
@@ -874,7 +875,7 @@ public sealed partial class Autorouter
                 // Whether there is room for one is looked into when its turn comes: for most it never does.
                 var there = price[map.RegionAt(face, x, y)];
                 var place = new Pt(x, y);
-                Push(new Hop(at, slot, -3, 0, place, hop.Cost + there + _options.ViaCost.ToMm() + Way(slot, hop.At, place) + Worn(layer, place) * 0.5, null, true));
+                Push(new Hop(at, slot, -3, 0, place, hop.Cost + there + change + Way(slot, hop.At, place) + Worn(layer, place) * 0.5, null, true));
             }
         }
 
@@ -985,7 +986,7 @@ public sealed partial class Autorouter
     {
         if (net.Sites.TryGetValue((x, y), out var known)) return known;
         var (plan, at) = (net.Plan, new Pt(x, y));
-        var cost = _options.ViaCost.ToMm();
+        var cost = ViaCost(plan.Net);
         foreach (var layer in _board.Signal)
         {
             var via = new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = layer, Net = plan.Net, Lines = [(at, at)], Radius = plan.ViaDiameter.ToRaw() / 2.0 }.Measure();

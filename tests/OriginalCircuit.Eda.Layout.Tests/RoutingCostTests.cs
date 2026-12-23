@@ -54,6 +54,44 @@ public class RoutingCostTests
     }
 
     [Fact]
+    public void What_leads_to_a_controlled_net_through_a_series_part_is_fast_too()
+    {
+        var b = new TestBoard(40, 30);
+        var (r1, r2) = (b.AddPart("R1", 10, 10), b.AddPart("R2", 20, 10));
+        b.AddPad(r1, "CLK_IN", -1, 0);
+        b.AddPad(r1, "CLK", 1, 0);
+        b.AddPad(r2, "CLK", -1, 0);
+        b.AddPad(r2, "GND", 1, 0);
+        b.AddPad("CLK_IN", 3, 10);
+        b.AddPad("CLK", 30, 10);
+        b.AddPad("OTHER", 3, 20);
+        b.AddPad("OTHER", 30, 20);
+        foreach (var x in new[] { 5, 15, 25 }) b.AddPad("GND", x, 25);
+        Assert.False(new BoardRules(b).IsFast("CLK"));
+        b.Rules.Insert(0, new PcbDesignRule("50R", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.2))) { Impedance = 50 }, new PcbRuleScope.Test(PcbScopeTest.Net, "CLK")));
+        var rules = new BoardRules(b);
+        Assert.Equal([true, true, false, false], new[] { "CLK", "CLK_IN", "GND", "OTHER" }.Select(rules.IsFast));
+        Assert.Equal(NetRole.Signal, rules.RoleOf("CLK_IN"));
+    }
+
+    [Theory]
+    [InlineData(3.0, true)]
+    [InlineData(1.0, false)]
+    public void Fast_nets_go_farther_to_stay_on_their_layer(double cost, bool stays)
+    {
+        // A wall on the top that a pair of vias would get past: 4 mm of track's worth, against some 7 mm more to go round it.
+        var b = Two();
+        b.CreateKeepout([P(19, 0), P(21, 0), P(21, 18), P(19, 18)], [1]);
+        b.Rules.Insert(0, new PcbDesignRule("50R", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.2))) { Impedance = 50 }, new PcbRuleScope.Test(PcbScopeTest.Net, "A")));
+        foreach (var bands in new[] { true, false })
+        {
+            var r = new Autorouter(b, new RoutingOptions { FastViaCost = cost, Bands = bands }).Route();
+            Assert.True(r.IsComplete);
+            Assert.Equal(stays ? 0 : 2, r.Vias.Count);
+        }
+    }
+
+    [Fact]
     public void Controlled_tracks_keep_over_their_reference()
     {
         var b = Two();

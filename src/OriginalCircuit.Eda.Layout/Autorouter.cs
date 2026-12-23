@@ -56,6 +56,7 @@ public sealed partial class Autorouter
         public int Turn { get; init; }                              // what was asked for: lower goes first
         public PairPlan? Pair { get; set; }
         public BusPlan? Bus { get; set; }
+        public bool IsFast { get; init; }
     }
 
     /// <summary>Prepares to route a board.</summary>
@@ -158,7 +159,7 @@ public sealed partial class Autorouter
         {
             Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Widths = layers.Select(l => l.Width).ToArray(), MinWidths = layers.Select(l => l.Min).ToArray(),
             Wished = layers.Select(l => !isSupply || asked?.Width is not null ? l.Width : Math.Max(l.Width, Math.Min(_options.SupplyWidth.ToRaw(), _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity))).ToArray(),
-            ViaDiameter = diameter, ViaHole = hole, Turn = asked?.Order ?? 0,
+            ViaDiameter = diameter, ViaHole = hole, Turn = asked?.Order ?? 0, IsFast = _rules.IsFast(net),
         };
     }
 
@@ -197,9 +198,9 @@ public sealed partial class Autorouter
         PlanPairs(work);
         var lifted = work.SelectMany(n => n.Routes).ToList();
         int pass = 0, conflicts = 0;
-        // Pairs first, since they need the most room; then short nets, which have the fewest ways to go.
+        // Pairs first, since they need the most room, and what else is fast; then short nets, which have the fewest ways to go.
         List<NetPlan> Sorted(IEnumerable<NetPlan> nets) => nets.Select(n => n.Pair?.P ?? n).Distinct()
-            .OrderBy(n => n.Pair is { } two ? Math.Min(two.P.Turn, two.N.Turn) : n.Turn).ThenBy(n => n.Pair is null).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
+            .OrderBy(n => n.Pair is { } two ? Math.Min(two.P.Turn, two.N.Turn) : n.Turn).ThenBy(n => n.Pair is null).ThenBy(n => !n.IsFast).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
         if (!_options.Bands) Negotiate(1);
         else
         {
@@ -227,6 +228,7 @@ public sealed partial class Autorouter
                     FindIslands(net);
                 }
                 foreach (var (layer, was) in fresh) _history[layer] = was;
+                Heed(0.15f);
                 Negotiate(0.9);
                 Fill();
                 var other = Keep();
@@ -241,6 +243,7 @@ public sealed partial class Autorouter
             }
         }
 
+        GoRound();
         foreach (var net in work) Straighten(net);
         foreach (var net in work) Widen(net);
         foreach (var net in _nets.Values) net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
@@ -264,8 +267,35 @@ public sealed partial class Autorouter
         // Whether a part of the time there is has gone.
         Func<bool> Until(double part) => () => _options.TimeLimit is { } limit && clock.Elapsed > limit * part;
 
-        (Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) Keep() => (work.ToDictionary(n => n, n => n.Routes.ToList()), Left(),
-            work.SelectMany(n => n.Routes).Sum(r => r.Runs.Sum(run => run.Points.Zip(run.Points.Skip(1)).Sum(s => Distance(s.First, s.Second))) + r.Vias.Count * _options.ViaCost.ToRaw()));
+        (Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) Keep() => (work.ToDictionary(n => n, n => n.Routes.ToList()), Left(), work.SelectMany(n => n.Routes).Sum(r => Cost(r).Whole));
+
+        // A band pulled tight goes straight, also through copper it was led round when no pad lies between the two ways. Such a route
+        // looks for its way once more by itself, and takes it if it is worth it.
+        void GoRound()
+        {
+            var late = Until(1.2);
+            _keepAll = true;
+            foreach (var (route, _) in work.Where(n => n.Pair is null && n.Bus is null).SelectMany(n => n.Routes).Where(r => r.Originals is null).Select(r => (Route: r, Cost(r).Tolls))
+                         .Where(r => r.Tolls > WorthAnother * LayoutBoard.Millimetre).OrderByDescending(r => r.Tolls).ToList())
+            {
+                if (late()) break;
+                cancellationToken.ThrowIfCancellationRequested();
+                var net = route.Net;
+                var (was, open) = (net.Routes.ToList(), Open(net).Count);
+                var failures = net.Failures.ToList();
+                Remove(route);
+                FindIslands(net);
+                Join(net, 0);
+                var fresh = net.Routes.Except(was).ToList();
+                if (Open(net).Count <= open && fresh.Sum(r => Cost(r).Whole) < Cost(route).Whole * 0.98) continue;
+                foreach (var r in fresh) Remove(r);
+                Add(route);
+                net.Failures.Clear();
+                foreach (var (pad, failure) in failures) net.Failures[pad] = failure;
+                FindIslands(net);
+            }
+            _keepAll = false;
+        }
 
         void Return((Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) to)
         {
@@ -407,6 +437,9 @@ public sealed partial class Autorouter
         // What each round took out again: two nets that push each other out of one place would do so in every round.
         var fought = new List<object>();
         int unjoined = int.MaxValue, vain = 0;
+        // Down to the planes first. What stands in the way of a signal there may move like any other track.
+        if (options.DropSupplies)
+            laid.UnionWith(FanOut.Supplies(board, new FanOutOptions { ViaInPad = options.ViaInPad, SupplyWidth = options.SupplyWidth, Pads = p => options.Nets?.Contains(p.NetName!, StringComparer.OrdinalIgnoreCase) != false }).Apply(board));
         pour();
         for (var round = 0; round < rounds; round++)
         {
@@ -477,6 +510,24 @@ public sealed partial class Autorouter
             return more;
         }
     }
+
+    // What a route costs in all, as a length, and how much of that is for where it runs.
+    private (double Whole, double Tolls) Cost(Wiring route)
+    {
+        double length = 0, tolls = 0;
+        foreach (var run in route.Runs)
+        {
+            var dear = Tolls(route.Net.Net, run.Layer);
+            foreach (var (a, b) in run.Points.Zip(run.Points.Skip(1)))
+            {
+                length += Distance(a, b);
+                if (dear is not null) tolls += Toll(dear, a, b);
+            }
+        }
+        return (length + tolls + route.Vias.Count * ViaCost(route.Net.Net) * LayoutBoard.Millimetre, tolls);
+    }
+
+    private const double WorthAnother = 1.5;        // how dear, in millimetres, the places a route runs through must be for it to look for others
 
     private void JoinAll(NetPlan net, float congestion)
     {
@@ -591,7 +642,7 @@ public sealed partial class Autorouter
             if (others.Count == 1 && !others[0].Any(s => s.Kind == PcbScopeTest.Zone) && !double.IsPositiveInfinity(margin) && Prepare(net, others[0], [source], near.To, near.From, margin, net.MinWidths, out var back, out _)
                 && Search(back) < 0 && !_search.LeftWindow && Within(others[0])) break;
         }
-        int Search(List<(int, float)> from) => _search.Run(from, (float)_options.ViaCost.ToMm(), InPadCost, congestion, Across(), Along(), _ct);
+        int Search(List<(int, float)> from) => _search.Run(from, (float)ViaCost(net.Net), InPadCost, congestion, Across(), Along(), _ct);
         if (quiet) return null;
         if (Prepare(net, source, others, near.From, near.To, margins[1], net.MinWidths, out var again, out _)) Search(again);
         // Which end is walled in? The one from which less can be reached.
@@ -612,6 +663,9 @@ public sealed partial class Autorouter
         return a.Layer == b.Layer && a.MinX <= b.MaxX + slack && b.MinX <= a.MaxX + slack && a.MinY <= b.MaxY + slack && b.MinY <= a.MaxY + slack
             && CopperShape.Gap(a, b, slack).Gap <= slack;
     }
+
+    // In millimetres of track.
+    private double ViaCost(string net) => _options.ViaCost.ToMm() * (_rules.IsFast(net) ? _options.FastViaCost : 1);
 
     private float InPadCost => _options.ViaInPad == ViaInPad.LastResort ? 4 * (float)_options.ViaCost.ToMm() : 0;
 

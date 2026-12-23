@@ -159,7 +159,7 @@ public sealed partial class ViaStitcher
     /// Gives the return current of signals a way between layers. Where a signal goes through a via to a layer that has another
     /// supply layer beside it, a ground via is to be near.
     /// </summary>
-    /// <param name="nets">The signals; null for all with a controlled impedance, differential pairs among them.</param>
+    /// <param name="nets">The signals; null for all that are fast (see <see cref="BoardRules.IsFast"/>), differential pairs among them.</param>
     /// <param name="within">How far from the signal's via the ground via may be, centre to centre; null for 1.5 mm.</param>
     /// <param name="options">The vias' sizes; null for those of the ground's rule.</param>
     /// <returns>The vias to add, and the signal vias none could be placed beside.</returns>
@@ -168,7 +168,7 @@ public sealed partial class ViaStitcher
         var reach = (within ?? Coord.FromMm(1.5)).ToRaw();
         var added = new List<RoutedVia>();
         var refused = new List<RefusedVia>();
-        var asked = (nets ?? _board.ByNet.Select(g => g.Key).Where(n => _board.Rules.RoleOf(n) is NetRole.Pair or NetRole.Controlled)).Order(StringComparer.OrdinalIgnoreCase);
+        var asked = (nets ?? _board.ByNet.Select(g => g.Key).Where(_board.Rules.IsFast)).Order(StringComparer.OrdinalIgnoreCase);
         foreach (var net in asked)
             foreach (var via in _board.ByNet[net].Select(s => s.Source).OfType<IPcbVia>().Distinct().ToList())
             {

@@ -21,6 +21,15 @@ public sealed record FanOutOptions
 
     /// <summary>The pads to look at; null for all of the part's surface pads.</summary>
     public Func<IPcbPad, bool>? Pads { get; init; }
+
+    /// <summary>How wide to make the tracks of supplies, as far as their pads and rules allow.</summary>
+    public Coord SupplyWidth { get; init; } = Coord.FromMm(0.5);
+
+    /// <summary>
+    /// How many vias' widths across a supply's pad has to be to get vias all over it, for its current and its heat, in place of one
+    /// beside it. That is for <see cref="FanOut.Supplies"/>.
+    /// </summary>
+    public double WidePad { get; init; } = 3;
 }
 
 /// <summary>A pad that could not be led to a via.</summary>
@@ -53,15 +62,59 @@ public static class FanOut
     /// <returns>The tracks and vias, all within the rules, and the pads there was no room beside.</returns>
     public static FanOutResult Plan(IPcbDocument board, IPcbComponent part, FanOutOptions? options = null) => Plan(board, [part], options);
 
+    /// <summary>
+    /// Leads the pads of grounds and supplies down to the copper they have on other layers, each by a via of its own and wide pads by
+    /// many. Copper poured round a pad on its own layer does not count: tracks laid later cut it up, and a capacitor is no use
+    /// far from the plane. This goes before all other routing.
+    /// </summary>
+    /// <param name="board">The board, with its zones; they need not be poured.</param>
+    /// <param name="options">Which pads; null for the defaults.</param>
+    /// <returns>The tracks and vias, all within the rules, and the pads there was no room beside.</returns>
+    public static FanOutResult Supplies(IPcbDocument board, FanOutOptions? options = null)
+    {
+        options ??= new FanOutOptions();
+        var layout = new LayoutBoard(board, new BoardRules(board));
+        var uses = LayerUses.Read(board);
+        var areas = board.Zones.Where(z => z.NetName is not null && z.Outline.Count >= 3).Select(z => (Net: z.NetName!, z.Layers, Area: new CopperArea(LayoutBoard.Flatten(z.Outline)))).ToLookup(z => z.Net, StringComparer.OrdinalIgnoreCase);
+        // Down to a layer given to supplies, or where there is none to any other.
+        bool HasCopper(IPcbPad pad)
+        {
+            if (pad.NetName is not { } net || pad.HoleSize > Coord.Zero || layout.Rules.RoleOf(net) is not (NetRole.Ground or NetRole.Power) || options.Pads?.Invoke(pad) == false) return false;
+            if (layout.Planes.ContainsValue(net)) return true;
+            var beneath = areas[net].Where(z => z.Layers.Any(l => l != pad.Layer) && z.Area.Contains(Pt.Of(pad.Location))).SelectMany(z => z.Layers).Where(l => l != pad.Layer).ToList();
+            return beneath.Any(l => uses.GetValueOrDefault(l) is LayerUse.Ground or LayerUse.Power) || beneath.Count > 0 && !areas[net].SelectMany(z => z.Layers).Any(l => uses.GetValueOrDefault(l) is LayerUse.Ground or LayerUse.Power);
+        }
+        // Chips first, then what has the smallest pads: a small capacitor's work is the fastest.
+        double Size(IPcbComponent part) => part.Pads.Where(HasCopper).Min(p => p.Size.X.ToMm() * p.Size.Y.ToMm());
+        var parts = board.Components.Where(c => c.Pads.Any(HasCopper)).OrderBy(c => c.Pads.Count <= 3).ThenBy(Size).ThenBy(c => c.Designator, StringComparer.OrdinalIgnoreCase).ToList();
+
+        var filled = new List<RoutedVia>();
+        if (options.ViaInPad != ViaInPad.Never && options.WidePad > 0)
+        {
+            var stitcher = new ViaStitcher(board);
+            foreach (var pad in parts.SelectMany(p => p.Pads).Where(HasCopper))
+            {
+                var diameter = layout.Rules.ViaSize(pad.NetName!)?.Diameter.Preferred ?? Coord.FromMm(0.6);
+                if (Math.Min(pad.Size.X.ToRaw(), pad.Size.Y.ToRaw()) >= options.WidePad * diameter.ToRaw() && !layout.Holes.Any(h => h.IsPlated && layout.ByNet[pad.NetName!].First(s => ReferenceEquals(s.Source, pad)) is var on
+                    && Pt.Of(h.Start) is var at && at.X > on.MinX && at.X < on.MaxX && at.Y > on.MinY && at.Y < on.MaxY)) filled.AddRange(stitcher.Stitch(pad).Vias);
+            }
+        }
+        var rest = Plan(board, parts, options with { Pads = HasCopper }, filled);
+        return rest with { Vias = [.. filled, .. rest.Vias] };
+    }
+
     /// <summary>Finds a via for each pad that needs one, for several parts.</summary>
     /// <param name="board">The board.</param>
     /// <param name="parts">The parts, the most important first.</param>
     /// <param name="options">Which pads; null for the defaults.</param>
     /// <returns>The tracks and vias, all within the rules, and the pads there was no room beside.</returns>
-    public static FanOutResult Plan(IPcbDocument board, IReadOnlyList<IPcbComponent> parts, FanOutOptions? options = null)
+    public static FanOutResult Plan(IPcbDocument board, IReadOnlyList<IPcbComponent> parts, FanOutOptions? options = null) => Plan(board, parts, options ?? new FanOutOptions(), null);
+
+    // With the vias of supplies' wide pads, when it is only about supplies: those have their way down.
+    private static FanOutResult Plan(IPcbDocument board, IReadOnlyList<IPcbComponent> parts, FanOutOptions options, List<RoutedVia>? filled)
     {
-        options ??= new FanOutOptions();
         var probe = new ClearanceProbe(board);
+        foreach (var via in filled ?? []) probe.Add(via);
         var layout = probe.Board;
         var counts = board.Pads.Where(p => p.NetName is not null).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var islands = new Dictionary<string, List<List<CopperShape>>>(StringComparer.OrdinalIgnoreCase);
@@ -80,8 +133,9 @@ public static class FanOut
                 var supply = layout.Rules.RoleOf(net) is NetRole.Ground or NetRole.Power;
                 if (!supply && Depth(at) < options.OpenRows) continue;
                 // One that is joined to a via or another pad already has its way out.
-                if (!islands.TryGetValue(net, out var pieces)) islands[net] = pieces = BoardConnectivity.Islands(layout, net, []);
-                if (pieces.First(i => i.Any(s => ReferenceEquals(s.Source, pad))).Any(s => s.Source is IPcbVia or IPcbPad && !ReferenceEquals(s.Source, pad))) continue;
+                if (!islands.TryGetValue(net, out var pieces)) islands[net] = pieces = BoardConnectivity.Islands(layout, net, [], filled is null);
+                if (pieces.First(i => i.Any(s => ReferenceEquals(s.Source, pad))).Any(s => s.Source is IPcbVia || s.Source is IPcbPad other && !ReferenceEquals(other, pad) && (filled is null || other.HoleSize > Coord.Zero))) continue;
+                if (filled?.Any(v => Pt.Of(v.Location) is var p && p.X > shape.MinX && p.X < shape.MaxX && p.Y > shape.MinY && p.Y < shape.MaxY) == true) continue;
                 if (Lead(pad, shape, at, net) is { } why) refused.Add(new RefusedPad(pad, why));
             }
 
@@ -106,7 +160,8 @@ public static class FanOut
                 var rule = layout.Rules.TrackWidth(net, shape.Layer);
                 double w = shape.MaxX - shape.MinX, h = shape.MaxY - shape.MinY;
                 // No wider than the pad.
-                var width = Coord.FromRaw((int)Math.Max(rule?.Min.ToRaw() ?? 0, Math.Min(rule?.Preferred.ToRaw() ?? 0.2 * LayoutBoard.Millimetre, Math.Min(w, h))));
+                var width = Coord.FromRaw((int)Math.Max(rule?.Min.ToRaw() ?? 0, Math.Min(filled is null ? rule?.Preferred.ToRaw() ?? 0.2 * LayoutBoard.Millimetre
+                    : Math.Min(rule?.Max.ToRaw() ?? double.PositiveInfinity, Math.Max(rule?.Preferred.ToRaw() ?? 0, options.SupplyWidth.ToRaw())), Math.Min(w, h))));
                 // Round pads lead off slantwise, between the rows; long ones along their length. Either way out from the middle first.
                 var from = at - middle;
                 var way = w > 1.5 * h ? new Pt(Math.Sign(from.X), 0) : h > 1.5 * w ? new Pt(0, Math.Sign(from.Y)) : new Pt(from.X < 0 ? -1 : 1, from.Y < 0 ? -1 : 1);

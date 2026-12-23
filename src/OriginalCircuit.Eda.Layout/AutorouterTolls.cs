@@ -11,6 +11,17 @@ public sealed partial class Autorouter
     private readonly Dictionary<(string Net, int Layer), float[]?> _tollsOf = new();
     private List<(RoutingArea Area, CopperArea Outline)>? _areas;
 
+    // How much of what cutting pours and leaving the ground costs is counted. They are wishes: where they leave something open they count for less.
+    private float _heed = 1;
+
+    private void Heed(float part)
+    {
+        if (_heed == part) return;
+        _heed = part;
+        foreach (var known in _tolls.Keys.Where(k => k.Which.Contains('c') || k.Which.Contains('b')).ToList()) _tolls.Remove(known);
+        _tollsOf.Clear();
+    }
+
     // How much more a millimetre costs at each place of a layer, on the grid the history is on; null when nowhere does.
     private float[]? Tolls(string net, int layer)
     {
@@ -19,7 +30,8 @@ public sealed partial class Autorouter
         // Nets that have no poured copper themselves all pay the same for cutting others'.
         var poured = _board.ByNet[net].Any(s => s.Kind == PcbScopeTest.Zone);
         var cuts = Pours(layer).Where(p => !Same(p.Shape.Net, net)).ToList();
-        var which = $"{string.Join(",", areas)}{(overGaps ? "g" : "")}{(cuts.Count == 0 ? "" : poured ? $"c{net}" : "c")}";
+        var bare = Bare();
+        var which = $"{string.Join(",", areas)}{(overGaps ? "g" : "")}{(cuts.Count == 0 ? "" : poured ? $"c{net}" : "c")}{(bare is null ? "" : "b")}";
         if (!_tolls.TryGetValue((which, layer), out var tolls)) _tolls[(which, layer)] = tolls = which.Length == 0 ? null : Draw(areas, overGaps, cuts, layer);
         return _tollsOf[(net, layer)] = tolls;
 
@@ -37,9 +49,14 @@ public sealed partial class Autorouter
                 any = true;
                 foreach (var cell in CellsIn(_areas![i].Outline)) map[cell] = Math.Max(map[cell], (float)(_areas[i].Area.Cost - 1));
             }
+            if (bare is not null)
+            {
+                any = true;
+                for (var i = 0; i < map.Length; i++) map[i] = Math.Max(map[i], bare[i] * (bare[i] == BetweenGrounds ? 1 : _heed));
+            }
             foreach (var (shape, cost) in cuts)
                 foreach (var area in shape.Areas)
-                    foreach (var cell in CellsIn(area)) (any, map[cell]) = (true, Math.Max(map[cell], cost));
+                    foreach (var cell in CellsIn(area)) (any, map[cell]) = (true, Math.Max(map[cell], cost * _heed));
             return any ? map : null;
         }
     }
@@ -49,7 +66,7 @@ public sealed partial class Autorouter
     {
         _areas ??= _options.Areas.Where(a => a.Outline.Count >= 3).Select(a => (a, new CopperArea(a.Outline.Select(Pt.Of).ToArray()))).ToList();
         return (Enumerable.Range(0, _areas.Count).Where(i => _areas[i].Area is var a && a.Cost > 1 && a.Layers?.Contains(layer) != false && a.AppliesTo?.Invoke(net) != false).ToList(),
-            _options.ReferenceGapCost > 1 && _rules.RoleOf(net) is NetRole.Pair or NetRole.Controlled);
+            _options.ReferenceGapCost > 1 && _rules.IsFast(net));
     }
 
     private readonly Dictionary<int, List<(CopperShape Shape, float Cost)>> _pours = new();
@@ -78,6 +95,65 @@ public sealed partial class Autorouter
 
         static bool IsPour(CopperShape s) => s is { Kind: PcbScopeTest.Zone, Net: not null };
     }
+
+    private float[]? _bare;
+    private bool _bareKnown;
+
+    // Where a board that is mostly over ground has none on any layer. What runs there has nothing to return by, so it is no way round
+    // for what would otherwise cut the ground. Between two grounds such a strip is there to keep the two apart: it is no place for
+    // either side's tracks at all, unless they are to go across.
+    private float[]? Bare()
+    {
+        if (_bareKnown) return _bare;
+        _bareKnown = true;
+        int width = (_gridWidth + 1) / 2, height = (_gridHeight + 1) / 2;
+        var over = new Dictionary<string, bool[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var zone in _document.Zones.Where(z => z.NetName is { } n && _rules.RoleOf(n) == NetRole.Ground && z.Outline.Count >= 3))
+        {
+            if (!over.TryGetValue(zone.NetName!, out var map)) over[zone.NetName!] = map = new bool[width * (height + 1)];
+            foreach (var cell in CellsIn(new CopperArea(LayoutBoard.Flatten(zone.Outline)))) map[cell] = true;
+        }
+        if (over.Count == 0 || _board.Planes.Values.Any(BoardRules.IsNamedGround) || _board.Edge is null) return null;
+        var inside = new bool[width * (height + 1)];
+        foreach (var cell in CellsIn(_board.Edge)) inside[cell] = true;
+        // Supplies' copper is no gap either.
+        var covered = new bool[width * (height + 1)];
+        foreach (var zone in _document.Zones.Where(z => z.NetName is not null && z.Outline.Count >= 3)) foreach (var cell in CellsIn(new CopperArea(LayoutBoard.Flatten(zone.Outline)))) covered[cell] = true;
+        int whole = inside.Count(i => i), open = inside.Where((i, c) => i && !covered[c]).Count();
+        if (open == 0 || open > whole / 2) return null;
+
+        // How many grounds are near.
+        var near = new byte[covered.Length];
+        if (over.Count > 1)
+            foreach (var map in over.Values)
+            {
+                var reach = (int)Math.Ceiling(ApartWithin * LayoutBoard.Millimetre / (2 * _pitch));
+                var wide = Spread(Spread(map, reach, 1, width, height), reach, width, width, height);
+                for (var i = 0; i < near.Length; i++) if (wide[i]) near[i]++;
+            }
+        _bare = new float[covered.Length];
+        for (var i = 0; i < covered.Length; i++) if (inside[i] && !covered[i]) _bare[i] = near[i] > 1 ? BetweenGrounds : BareCost;
+        return _bare;
+
+        // What is within reach along rows (a step of 1) or columns (a step of a row).
+        static bool[] Spread(bool[] map, int reach, int step, int width, int height)
+        {
+            var wide = new bool[map.Length];
+            for (var i = 0; i < map.Length; i++)
+            {
+                if (!map[i]) continue;
+                var (place, last) = step == 1 ? (i % width, width - 1) : (i / width, height);
+                int from = Math.Max(0, place - reach), to = Math.Min(last, place + reach);
+                // In the midst of others that are there it adds nothing.
+                if (from < place && place < to && map[i - step] && map[i + step]) { wide[i] = true; continue; }
+                for (var k = from; k <= to; k++) wide[i + (k - place) * step] = true;
+            }
+            return wide;
+        }
+    }
+
+    private const float BareCost = 1, BetweenGrounds = 7;
+    private const double ApartWithin = 3;                           // how near two grounds are on either side of a strip between them, in millimetres
 
     // Where a layer has supply copper on one next to it; null when none has any.
     private bool[]? Covered(int layer)

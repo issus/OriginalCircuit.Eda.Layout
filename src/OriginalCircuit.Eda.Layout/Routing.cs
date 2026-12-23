@@ -40,6 +40,12 @@ public sealed record RoutingOptions
     public Coord ViaCost { get; init; } = Coord.FromMm(2);
 
     /// <summary>
+    /// How many times as dear a via is on a net that is fast (see <see cref="BoardRules.IsFast"/>): its return current has to change
+    /// layers beside it, and its impedance is not the track's.
+    /// </summary>
+    public double FastViaCost { get; init; } = 3;
+
+    /// <summary>
     /// Whether a via may touch a surface pad of its net, where it can draw the solder away. A pad four vias wide or more has
     /// room for one either way.
     /// </summary>
@@ -99,6 +105,12 @@ public sealed record RoutingOptions
     /// Copper that is known to carry more is better given a width of its own by <see cref="ForNet"/>, or an area.
     /// </summary>
     public Coord SupplyWidth { get; init; } = Coord.FromMm(0.5);
+
+    /// <summary>
+    /// For <see cref="Autorouter.RouteAndPour"/>: whether to lead the pads of grounds and supplies down to their copper on other layers
+    /// before anything else, as <see cref="FanOut.Supplies"/> does. Only of the nets that are routed.
+    /// </summary>
+    public bool DropSupplies { get; init; } = true;
 
     /// <summary>
     /// How many times as dear a track is where it would cut the poured copper of another net's supply, whose current then has to go

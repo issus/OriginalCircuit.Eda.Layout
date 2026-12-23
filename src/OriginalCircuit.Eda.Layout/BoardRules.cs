@@ -17,6 +17,7 @@ public sealed partial class BoardRules
     private readonly List<string> _nets;
     private readonly List<IPcbDifferentialPair> _pairs;
     private readonly Lazy<Dictionary<string, NetRole>> _roles;
+    private readonly Lazy<HashSet<string>> _fast;
     private readonly List<PcbDesignRule> _rules;
     private readonly List<PcbDesignRule> _clearances;
     private readonly bool _padsMatter;
@@ -49,6 +50,7 @@ public sealed partial class BoardRules
         _nets = board.Nets.Select(n => n.Name).ToList();
         _pairs = board.DifferentialPairs.ToList();
         _roles = new Lazy<Dictionary<string, NetRole>>(() => Roles(board));
+        _fast = new Lazy<HashSet<string>>(() => Fast(board));
         _rules = board.DesignRules.Where(r => r.Enabled).OrderBy(r => r.Priority).ToList();
         _clearances = _rules.Where(r => r.Constraint is PcbRuleConstraint.Clearance).ToList();
         _padsMatter = _clearances.Any(r => Asks(r.Scope) || Asks(r.SecondScope));
@@ -240,6 +242,32 @@ public sealed partial class BoardRules
     /// <param name="net">The net.</param>
     /// <returns>Its role; <see cref="NetRole.Signal"/> for one the board does not have.</returns>
     public NetRole RoleOf(string net) => _roles.Value.GetValueOrDefault(net);
+
+    /// <summary>
+    /// Whether a net carries something fast: one of a differential pair, one with an impedance to keep, or one that leads to such a net
+    /// through a part in its path, such as a series resistor. That is the same signal, whatever rule its own piece has.
+    /// </summary>
+    /// <param name="net">The net.</param>
+    /// <returns>Whether it is to be kept short, on one layer and over its reference.</returns>
+    public bool IsFast(string net) => _fast.Value.Contains(net);
+
+    private HashSet<string> Fast(IPcbDocument board)
+    {
+        var fast = _nets.Where(n => RoleOf(n) is NetRole.Pair or NetRole.Controlled).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (fast.Count == 0) return fast;
+        var pads = board.Pads.Where(p => p.NetName is not null).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var series = board.Components.Where(c => c.Pads.Count == 2).Select(c => (A: c.Pads[0].NetName, B: c.Pads[1].NetName)).Where(p => p.A is not null && p.B is not null && !string.Equals(p.A, p.B, StringComparison.OrdinalIgnoreCase)).ToList();
+        for (var more = true; more;)
+        {
+            more = false;
+            foreach (var (a, b) in series)
+                foreach (var (from, to) in new[] { (a!, b!), (b!, a!) })
+                    if (fast.Contains(from) && RoleOf(to) == NetRole.Signal && pads.GetValueOrDefault(to) <= MostOnSignal) more |= fast.Add(to);
+        }
+        return fast;
+    }
+
+    private const int MostOnSignal = 6;     // a net with more pads than this is no piece of one signal's path
 
     // Supplies by their rules, their planes, their zones and names; the others by their tracks' rules.
     private Dictionary<string, NetRole> Roles(IPcbDocument board)
