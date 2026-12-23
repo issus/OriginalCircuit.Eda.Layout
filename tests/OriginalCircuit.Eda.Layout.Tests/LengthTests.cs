@@ -35,6 +35,19 @@ public class LengthTests
     }
 
     [Fact]
+    public void A_track_that_reaches_a_pad_by_a_via_in_it_is_measured_to_the_vias_centre()
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 5);
+        b.AddPad("A", 15, 5);
+        // The vias are off the pads' centres, and the track is 9.8 mm long from one to the other.
+        b.CreateVia(P(5.1, 5), Mm(0.5), Mm(0.25), 1, 2, "A");
+        b.CreateVia(P(14.9, 5), Mm(0.5), Mm(0.25), 1, 2, "A");
+        b.CreateTrack(P(5.1, 5), P(14.9, 5), Mm(0.2), 2, "A");
+        Assert.Equal(9.8, new BoardLengths(b).Net("A").Length.ToMm(), 3);
+    }
+
+    [Fact]
     public void Delay_comes_from_the_profile_the_nets_rule_names_and_otherwise_from_the_stackup()
     {
         var b = new TestBoard(60, 40);

@@ -180,14 +180,15 @@ public sealed class BoardLengths
     // track stops short of the centre, less where it wanders.
     private IEnumerable<(int Layer, double More, double Width)> InsidePad(IPcbPad pad, List<CopperShape> shapes, string net)
     {
-        var centre = Pt.Of(pad.Location);
         foreach (var layer in _runs[net].GroupBy(r => r.Layer))
         {
+            var centre = Pt.Of(pad.Location);
             if (shapes.FirstOrDefault(s => s.Layer == layer.Key) is not { } shape)
             {
-                // A track on another layer reaches the pad by a via in it.
+                // A track on another layer reaches the pad by a via in it, and is measured to the via's centre.
                 shape = _board.ByNet[net].FirstOrDefault(s => s.Kind == PcbScopeTest.Via && s.Layer == layer.Key && Inside(shapes[0], s.Lines[0].A));
                 if (shape is null) continue;
+                centre = shape.Lines[0].A;
             }
             var left = layer.Where(r => r.Length > 0).ToList();
             var ends = left.SelectMany(r => new[] { r.Points[0], r.Points[^1] }.Select(p => (Run: r, At: p)))
