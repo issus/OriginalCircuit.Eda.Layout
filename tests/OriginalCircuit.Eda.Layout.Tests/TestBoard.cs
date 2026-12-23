@@ -209,7 +209,22 @@ internal sealed class TestBoard : IPcbDocument
     public IReadOnlyList<IPcbNet> Nets => PadList.Select(p => p.NetName).OfType<string>().Distinct().Select(n => new Net(n)).ToList();
     public IReadOnlyList<PcbClass> Classes => ClassList;
     public IReadOnlyList<IPcbDifferentialPair> DifferentialPairs => PairList;
-    public IReadOnlyList<IPcbZone> Zones => [];
+    public sealed record Zone(string? Name, string? NetName, IReadOnlyList<int> Layers, IReadOnlyList<PcbOutlineEdge> Outline, int PourOrder) : IPcbZone;
+    public List<Zone> ZoneList { get; } = [];
+    public IReadOnlyList<IPcbZone> Zones => ZoneList;
+
+    // A zone with the copper it was poured to: each piece a loop of corners.
+    public Zone AddZone(string net, int layer, params (double X, double Y)[][] pieces)
+    {
+        var all = pieces.SelectMany(p => p).ToList();
+        var (x0, y0, x1, y1) = (all.Min(p => p.X), all.Min(p => p.Y), all.Max(p => p.X), all.Max(p => p.Y));
+        var zone = new Zone($"Z{ZoneList.Count + 1}", net, [layer], [PcbOutlineEdge.Line(P(x0, y0)), PcbOutlineEdge.Line(P(x1, y0)), PcbOutlineEdge.Line(P(x1, y1)), PcbOutlineEdge.Line(P(x0, y1))], ZoneList.Count);
+        ZoneList.Add(zone);
+        foreach (var piece in pieces) Poured.Add(new PcbCopperShape(new object(), PcbScopeTest.Zone, layer, net) { Areas = [new PcbCopperArea(piece.Select(p => P(p.X, p.Y)).ToList(), [])], Zone = zone });
+        return zone;
+    }
+
+    public static (double, double)[] Box(double x0, double y0, double x1, double y1) => [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
     public IReadOnlyList<IPcbKeepout> Keepouts => KeepoutList;
     public IReadOnlyList<PcbDesignRule> DesignRules => Rules;
     public IReadOnlyList<IPcbComponent> Components => PartList;

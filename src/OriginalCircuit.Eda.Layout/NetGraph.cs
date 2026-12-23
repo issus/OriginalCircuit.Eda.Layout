@@ -25,6 +25,13 @@ internal sealed class NetGraph
     private readonly Dictionary<object, Node> _places = new(ReferenceEqualityComparer.Instance);
 
     public IReadOnlyDictionary<object, Node> Places => _places;
+    public IReadOnlyCollection<CopperShape> Pours => _poured.Keys;
+    public IReadOnlyList<Node> Touching(CopperShape pour) => _poured[pour];
+
+    // Every place, numbered in an order that is the same each time.
+    public IReadOnlyList<Node> Nodes { get; }
+    private readonly Dictionary<Node, int> _numbers = new();
+    public int NumberOf(Node node) => _numbers[node];
 
     public NetGraph(LayoutBoard board, string net, Func<CopperShape, bool>? leaveOut = null)
     {
@@ -123,6 +130,8 @@ internal sealed class NetGraph
             foreach (var h in board.Holes)
                 if (h.IsPlated && h.Layers.Contains(layer) && _places.TryGetValue(h.Source, out var node)) Pour(node, plane);
         }
+        Nodes = _places.Values.Concat(stops.Values.SelectMany(l => l.Select(s => s.Node))).ToList();
+        foreach (var node in Nodes) _numbers[node] = _numbers.Count;
     }
 
     private static bool Holds(CopperShape place, Pt p) =>

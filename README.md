@@ -117,6 +117,25 @@ foreach (var f in lengths.Check()) Console.WriteLine(f.Message);
 
 `lengths.Between(from, to)` measures from pad to pad along the copper, and through parts in series, such as the resistor between two chips.
 
+### Vias, currents and zones
+
+```csharp
+var stitcher = new ViaStitcher(board);
+var thermal = stitcher.Stitch(pad, new StitchOptions { Pitch = Coord.FromMm(1.2) });     // or an area and a net
+foreach (var r in thermal.Refused) Console.WriteLine($"{r.Location}: {r.Reason}");
+var returns = stitcher.ReturnVias();                      // ground vias beside signals that change their reference layer
+thermal.Apply(board);
+
+foreach (var p in CurrentCheck.Run(board, "5V", current: 3).Where(p => !p.IsEnough))
+    Console.WriteLine($"{p.From} to {p.To} carries {p.Capacity:0.0} A: {string.Join(" and ", p.Limits.Select(l => l.Description))}");
+
+foreach (var z in ZoneCheck.FindSplits(board)) Console.WriteLine(z.Description);   // pours cut in pieces, and by which nets
+```
+
+- A via is placed only where it keeps every rule and joins copper of its net on two layers or more.
+- `CurrentCheck` counts tracks, vias and pours side by side together, and finds the narrowest place on the way. Capacities are by
+  IPC-2221, for a rise of 10 K unless told otherwise. It says what the copper can carry, not how the current divides.
+
 ### Tuning
 
 ```csharp

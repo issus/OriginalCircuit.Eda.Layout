@@ -49,6 +49,21 @@ public sealed class ClearanceProbe
     public IReadOnlyList<ProbeHit> Via(CoordPoint location, Coord diameter, Coord hole, string? net) =>
         Hits(_board.Copper.Select(l => Shape(PcbScopeTest.Via, l.Id, net, Pt.Of(location), Pt.Of(location), diameter.ToRaw() / 2.0)).ToList(), (location, hole));
 
+    internal LayoutBoard Board => _board;
+
+    private readonly List<PcbHole> _added = [];
+
+    // Takes a via as on the board from now on.
+    internal void Add(RoutedVia via)
+    {
+        foreach (var l in _board.Copper)
+            _board.Index.Add(new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = l.Id, Net = via.NetName, Lines = [(Pt.Of(via.Location), Pt.Of(via.Location))], Radius = via.Diameter.ToRaw() / 2.0 }.Measure());
+        _added.Add(new PcbHole(via, via.Location, via.Location, via.HoleSize, true, _board.Copper.Select(l => l.Id).ToList(), via.NetName));
+    }
+
+    // Takes a track as on the board from now on.
+    internal void Add(RoutedTrack t) => _board.Index.Add(new CopperShape { Source = t, Kind = PcbScopeTest.Track, Layer = t.Layer, Net = t.NetName, Lines = [(Pt.Of(t.Start), Pt.Of(t.End))], Radius = t.Width.ToRaw() / 2.0 }.Measure());
+
     private static readonly object Proposed = new();
 
     private static CopperShape Shape(PcbScopeTest kind, int layer, string? net, Pt a, Pt b, double radius) =>
@@ -87,7 +102,7 @@ public sealed class ClearanceProbe
         {
             var net = shapes[0].Net;
             var asked = _board.Rules.HoleToHole(net) ?? 0;
-            foreach (var h in _board.Holes)
+            foreach (var h in _board.Holes.Concat(_added))
             {
                 var (d, a, b) = CopperShape.SegmentDistance(Pt.Of(centre), Pt.Of(centre), Pt.Of(h.Start), Pt.Of(h.End));
                 var gap = d - (diameter.ToRaw() + h.Diameter.ToRaw()) / 2.0;
