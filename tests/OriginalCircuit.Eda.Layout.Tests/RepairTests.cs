@@ -51,19 +51,40 @@ public class RepairTests
     }
 
     [Fact]
-    public void A_track_that_goes_on_past_its_last_joint_is_cut_back_to_it()
+    public void A_track_that_joins_two_others_near_its_start_is_cut_back_and_not_taken()
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 10, 0.4, 0.4); b.AddPad("A", 15, 5, 0.4, 0.4);
+        b.CreateTrack(P(5, 10), P(10, 10), Mm(0.15), 1, "A");
+        Track(b, "A", 15, 5, 10.19, 10);
+        Track(b, "A", 10, 10, 12, 10);
+        Assert.Single(RoutingRepair.TakeDeadEnds(b).Taken);
+        Assert.Single(BoardConnectivity.Find(b)["A"]);
+        Assert.Empty(RoutingRepair.FindDeadEnds(b));
+        Assert.Equal(P(10.19, 10), b.TrackList[^1].End);
+    }
+
+    [Fact]
+    public void What_leads_nowhere_goes_and_what_is_of_use_part_of_the_way_is_cut_back()
     {
         var b = new TestBoard(40, 40);
         b.AddPad("A", 5, 10); b.AddPad("A", 15, 5);
-        var past = Track(b, "A", 5, 10, 20, 10);
-        var joins = Track(b, "A", 15, 5, 15, 10.05);            // half way along, and a little over
-        var whole = Track(b, "A", 15, 5, 25, 5);                // joins in one place only
-        var (old, cut) = Assert.Single(RoutingRepair.CutBack(b));
-        Assert.Same(past, old);
-        Assert.Equal((P(5, 10), P(15, 10), past.Width, past.Layer, "A"), (cut.Start, cut.End, cut.Width, cut.Layer, cut.NetName));
-        Assert.Equal(new object[] { joins, whole, cut }.ToHashSet(), b.TrackList.ToHashSet<object>());
-        Assert.Equal([whole], RoutingRepair.FindDeadEnds(b));
-        Assert.Empty(RoutingRepair.CutBack(b));
+        Track(b, "A", 5, 10, 20, 10);                           // of use as far as the next one's end
+        var joins = Track(b, "A", 15, 5, 15, 10.05);
+        Track(b, "A", 20, 10, 20, 12);                          // on from there to nothing
+        b.CreateVia(P(20, 12), Mm(0.6), Mm(0.3), 1, 2, "A");
+        b.CreateTrack(P(20, 12), P(25, 12), Mm(0.2), 2, "A");
+        Track(b, "A", 15, 5, 25, 5);                            // from a pad to nothing
+        var mine = Track(b, "B", 5, 20, 10, 20);
+        var (taken, added) = RoutingRepair.TakeDeadEnds(b, o => o != mine);
+        Assert.Equal(5, taken.Count);
+        var cut = Assert.Single(added);
+        Assert.Equal((P(5, 10), P(15, 10), Mm(0.2), 1, "A"), (cut.Start, cut.End, cut.Width, cut.Layer, cut.NetName));
+        Assert.Equal(new object[] { joins, mine, cut }.ToHashSet(), b.TrackList.ToHashSet<object>());
+        Assert.Empty(b.ViaList);
+        Assert.Single(BoardConnectivity.Find(b)["A"]);
+        Assert.Equal([mine], RoutingRepair.FindDeadEnds(b));
+        Assert.Empty(RoutingRepair.TakeDeadEnds(b, o => o != mine).Taken);
     }
 
     [Theory]

@@ -303,14 +303,10 @@ internal sealed class EditRunner
         // A track may end on poured copper: that has to be there first.
         if (PourTouched() is { } first) Notes.Add($"before looking: {first}");
         else if (_pour is null && Touched().Count > 0) Notes.Add("the zones could not be poured first: a track that ends on one may be among those taken up");
-        var nets = a.Has("nets") ? a.Nets("nets").ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
-        var cuts = RoutingRepair.CutBack(_board, t => !_fixed.Contains(t) && (nets is null || t.NetName is { } n && nets.Contains(n)));
-        if (cuts.Count > 0) Changed();
-        var ends = RoutingRepair.FindDeadEnds(_board, nets).Where(o => !_fixed.Contains(o)).ToList();
-        if (ends.Count + cuts.Count == 0) return "there are none";
-        Take(ends);
-        var shorter = cuts.Count == 0 ? "" : $"{cuts.Count} track{(cuts.Count == 1 ? "" : "s")} of {List(cuts.Select(c => c.Old.NetName))} cut back to the last thing they join";
-        return ends.Count == 0 ? shorter : Tally(ends) + $" of {List(ends.Select(NetOf))}" + (shorter.Length > 0 ? "; " + shorter : "");
+        var (taken, added) = RoutingRepair.TakeDeadEnds(_board, o => !_fixed.Contains(o), a.Has("nets") ? a.Nets("nets").ToList() : null);
+        if (taken.Count == 0) return "there are none";
+        Changed();
+        return $"{Tally(taken)} of {List(taken.Select(NetOf))}" + (added.Count > 0 ? $", with {added.Count} shorter track{(added.Count == 1 ? "" : "s")} in place of some that did join things on their way" : "");
     }
 
     // Routing.

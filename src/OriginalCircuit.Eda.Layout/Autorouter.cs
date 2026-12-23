@@ -501,22 +501,8 @@ public sealed partial class Autorouter
             joined.UnionWith(result.Tracks.Select(t => t.NetName).Concat(result.Vias.Select(v => v.NetName)));
             pour();
         }
-        // What made way may have left ends that lead nowhere. One whose end hangs can join things half way all the same.
-        var cuts = RoutingRepair.CutBack(board, laid.Contains);
-        laid.ExceptWith(cuts.Select(c => c.Old));
-        laid.UnionWith(cuts.Select(c => c.New));
-        var ends = RoutingRepair.FindDeadEnds(board).Where(laid.Contains).ToList();
-        if (ends.Count > 0)
-        {
-            var gone = new HashSet<object>(ends, ReferenceEqualityComparer.Instance);
-            var rules = new BoardRules(board);
-            LayoutBoard with = new(board, rules), without = new(board, rules, gone.Contains);
-            int Pieces(LayoutBoard of, string net) => BoardConnectivity.Islands(of, net, []).Count(i => i.Any(s => s.Source is IPcbPad));
-            var needed = ends.Select(NetOf).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Where(n => Pieces(without, n) > Pieces(with, n)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            ends.RemoveAll(o => NetOf(o) is { } net && needed.Contains(net));
-        }
-        RoutingRepair.Take(board, ends);
-        if (ends.Count + cuts.Count > 0) pour();
+        // What made way may have left ends that lead nowhere.
+        if (RoutingRepair.TakeDeadEnds(board, laid.Contains).Taken.Count > 0) pour();
         return results;
 
         void Centre() => laid.UnionWith(RoutingRepair.EndAtCentres(board, laid.Contains));
