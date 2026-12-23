@@ -19,17 +19,25 @@ result.Apply(board);   // nothing is on the board until now
 
 - Widths (per layer, and from impedance profiles), clearances (per net, layer and kind of object), via sizes, annular rings,
   routing layers, hole and edge distances all come from the board's design rules.
-- What is already on the board stays as it is. New tracks compete for space: they may cross at first, and each pass makes that
-  dearer and routes again what is in conflict.
+- What is already on the board stays as it is, unless `MayMove` lets a track or via make way. New tracks compete for space:
+  they may cross at first, and each pass makes that dearer and routes again what is in conflict.
+- Differential pairs run side by side at their rule's gap and width, change layers together, and part only for the legs to their
+  pads. `RoutingResult.Pairs` gives each pair's lengths and how much of it is coupled. A pair with no room for that, or with its
+  pads next to each other, is routed as two nets.
 - Every step a track takes is measured against the true shapes, so fine-pitch pads need not lie on the grid.
 - Vias go through the whole board. One in a small pad is a last resort (`ViaInPad`).
 - What cannot be joined is reported with what walls it in.
 - The same board and options give the same result every time, unless a time limit cuts it short.
 
-Poured copper is not in the way, since it is poured again round the new tracks. Pour, route, pour, then route once more for what
-the new pours leave open. Inner layers that one net's copper mostly fills are not routed on; name `Layers` to choose yourself.
+Poured copper is not in the way, since it is poured again round the new tracks. That can cut off pads the pour used to reach, so
+a board with zones is routed and poured in turn until all is joined:
 
-Differential pairs are not routed yet; their nets are listed among the failures.
+```csharp
+var rounds = Autorouter.RouteAndPour(board, pour: () => altiumBoard.PourAll());
+```
+
+Each round may move what the ones before it laid. Inner layers that one net's copper mostly fills are not routed on; name `Layers`
+to choose yourself.
 
 ## Checks
 

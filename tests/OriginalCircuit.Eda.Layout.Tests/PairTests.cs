@@ -1,0 +1,106 @@
+using OriginalCircuit.Eda.Models.Pcb;
+using OriginalCircuit.Eda.Primitives;
+using static OriginalCircuit.Eda.Layout.Tests.TestBoard;
+
+namespace OriginalCircuit.Eda.Layout.Tests;
+
+public sealed class PairTests
+{
+    // A board with a pair from the left to the right, its pads 1 mm apart, and a rule for 0.15 mm tracks 0.12 mm apart.
+    private static TestBoard Board(bool swapped = false)
+    {
+        var board = new TestBoard(40, 20);
+        board.PairList.Add(new Pair("USB", "D_P", "D_N"));
+        board.Rules.Add(new PcbDesignRule("Pairs", new PcbRuleConstraint.PairGap(new PcbValueRange(Mm(0.1), Mm(0.12), Mm(0.2)))
+        {
+            WidthByLayer = new Dictionary<int, PcbValueRange> { [1] = new(Mm(0.15), Mm(0.15), Mm(0.15)), [2] = new(Mm(0.15), Mm(0.15), Mm(0.15)) },
+            MaxUncoupledLength = Mm(5),
+        }, new PcbRuleScope.All()));
+        board.AddPad("D_P", 5, 10.5, 0.6, 0.6);
+        board.AddPad("D_N", 5, 9.5, 0.6, 0.6);
+        board.AddPad("D_P", 35, swapped ? 9.5 : 10.5, 0.6, 0.6);
+        board.AddPad("D_N", 35, swapped ? 10.5 : 9.5, 0.6, 0.6);
+        return board;
+    }
+
+    private static RoutingResult RouteAndCheck(TestBoard board)
+    {
+        var result = new Autorouter(board).Route();
+        result.Apply(board);
+        Assert.Equal([], result.Failures.Select(f => $"{f.NetName}: {f.Reason}"));
+        Assert.Equal([], ClearanceCheck.Run(board).Select(v => v.Description));
+        Assert.All(BoardConnectivity.Find(board), n => Assert.Single(n.Value));
+        return result;
+    }
+
+    // The distance between the edges of the two nets' long tracks on one layer.
+    private static double Gap(RoutingResult result, int layer)
+    {
+        var p = result.Tracks.Where(t => t.NetName == "D_P" && t.Layer == layer).MaxBy(t => Math.Abs((t.End.X - t.Start.X).ToMm()))!;
+        var n = result.Tracks.Where(t => t.NetName == "D_N" && t.Layer == layer).MaxBy(t => Math.Abs((t.End.X - t.Start.X).ToMm()))!;
+        return Math.Round(Math.Abs((p.Start.Y - n.Start.Y).ToMm()) - 0.15, 3);
+    }
+
+    [Fact]
+    public void A_pair_runs_side_by_side_at_its_gap()
+    {
+        var result = RouteAndCheck(Board());
+
+        var pair = Assert.Single(result.Pairs);
+        Assert.Equal(("USB", Mm(5)), (pair.Name, pair.MaxUncoupledLength));
+        Assert.Empty(result.Vias);
+        Assert.InRange(pair.CoupledLength.ToMm(), 26, 30);
+        Assert.InRange(pair.UncoupledLength.ToMm(), 0, 5);
+        Assert.InRange(Math.Abs((pair.PositiveLength - pair.NegativeLength).ToMm()), 0, 0.5);
+        Assert.Equal(0.12, Gap(result, 1));
+        Assert.All(result.Tracks, t => Assert.Equal(Mm(0.15), t.Width));
+    }
+
+    [Fact]
+    public void A_pair_changes_layer_together()
+    {
+        var board = Board();
+        board.CreateTrack(P(20, 0.5), P(20, 19.5), Mm(0.2), 1);
+        board.CreateTrack(P(12, 0.5), P(12, 19.5), Mm(0.2), 2);
+        board.CreateTrack(P(28, 0.5), P(28, 19.5), Mm(0.2), 2);
+
+        var result = RouteAndCheck(board);
+
+        Assert.Equal((2, 2), (result.Vias.Count(v => v.NetName == "D_P"), result.Vias.Count(v => v.NetName == "D_N")));
+        Assert.Equal((0.12, 0.12), (Gap(result, 1), Gap(result, 2)));
+        Assert.InRange(Assert.Single(result.Pairs).CoupledLength.ToMm(), 24, 33);
+    }
+
+    [Fact]
+    public void A_pair_with_its_ends_the_other_way_round_is_still_joined()
+    {
+        var result = RouteAndCheck(Board(swapped: true));
+
+        Assert.InRange(Assert.Single(result.Pairs).CoupledLength.ToMm(), 20, 60);
+    }
+
+    [Fact]
+    public void A_pair_rule_for_everything_leaves_other_nets_their_own_width()
+    {
+        var board = Board();
+        board.AddPad("A", 5, 3);
+        board.AddPad("A", 35, 3);
+
+        Assert.All(RouteAndCheck(board).Tracks, t => Assert.Equal(t.NetName == "A" ? Mm(0.2) : Mm(0.15), t.Width));
+    }
+
+    [Fact]
+    public void Pairs_that_cross_share_the_board()
+    {
+        var board = Board();
+        board.PairList.Add(new Pair("CLK", "C_P", "C_N"));
+        board.AddPad("C_P", 19.5, 3, 0.6, 0.6);
+        board.AddPad("C_N", 20.5, 3, 0.6, 0.6);
+        board.AddPad("C_P", 19.5, 17, 0.6, 0.6);
+        board.AddPad("C_N", 20.5, 17, 0.6, 0.6);
+
+        var result = RouteAndCheck(board);
+
+        Assert.All(result.Pairs, p => Assert.True(p.CoupledLength.ToMm() > 8, $"{p}"));
+    }
+}

@@ -10,7 +10,7 @@ namespace OriginalCircuit.Eda.Layout;
 /// cross each other; each pass makes that dearer and routes again what is in conflict, until nothing is. The same board
 /// and options always give the same result, unless a time limit cuts it short.
 /// </summary>
-public sealed class Autorouter
+public sealed partial class Autorouter
 {
     private readonly RoutingOptions _options;
     private readonly LayoutBoard _board;
@@ -23,8 +23,8 @@ public sealed class Autorouter
     private readonly GridSearch _search;
     private readonly Dictionary<int, float[]> _history = new();
     private readonly int[] _layers;
-    private readonly HashSet<string> _pairNets;
-    internal static Action<string>? Log;
+    private readonly IPcbDocument _document;
+    private readonly List<PairPlan> _pairs = [];
     private bool _keepAll;   // whether new tracks of other nets may no longer be crossed
     private CancellationToken _ct;
 
@@ -34,6 +34,8 @@ public sealed class Autorouter
         public List<(int Layer, List<Pt> Points, double Width)> Runs { get; init; } = [];
         public List<RoutedVia> Vias { get; init; } = [];
         public List<CopperShape> Shapes { get; set; } = [];
+        public List<object>? Originals { get; init; }   // when it was on the board already: the tracks and vias it is
+        public Pt[]? Ends { get; init; }   // of a pair's side-by-side part: the only places to join it at
     }
 
     // A net to route, with what its rules say.
@@ -49,6 +51,7 @@ public sealed class Autorouter
         public List<List<CopperShape>> Islands { get; set; } = [];
         public Dictionary<object, RoutingFailure> Failures { get; } = new(ReferenceEqualityComparer.Instance);   // by a pad of the piece that could not be joined
         public double Order { get; set; }
+        public PairPlan? Pair { get; set; }
     }
 
     /// <summary>Prepares to route a board.</summary>
@@ -58,10 +61,19 @@ public sealed class Autorouter
     {
         _options = options ?? new RoutingOptions();
         _rules = new BoardRules(board, _options.DefaultClearance);
-        _board = new LayoutBoard(board, _rules);
+        var padNets = board.Pads.Select(p => p.NetName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var copper = board.Layers.Where(l => l.IsCopper).Select(l => l.Id).ToList();
+        bool Asked(string? net) => net is not null && padNets.Contains(net) && (_options.Nets is null || _options.Nets.Contains(net, StringComparer.OrdinalIgnoreCase));
+        bool Movable(object o) => o switch
+        {
+            IPcbTrack t => Asked(t.NetName) && _options.MayMove!(o),
+            IPcbVia v => Asked(v.NetName) && v.StartLayer == copper[0] && v.EndLayer == copper[^1] && _options.MayMove!(o),
+            _ => false,
+        };
+        _board = new LayoutBoard(board, _rules, _options.MayMove is null ? null : Movable);
         if (_board.Signal.Length == 0) throw new ArgumentException("The board has no signal layer to route on.", nameof(board));
         _layers = _options.Layers is { } asked ? _board.Signal.Where(asked.Contains).ToArray() : UsableLayers();
-        _pairNets = board.DifferentialPairs.SelectMany(p => new[] { p.PositiveNetName, p.NegativeNetName }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _document = board;
 
         foreach (var net in _board.ByNet.Select(g => g.Key).Where(n => _options.Nets is null || _options.Nets.Contains(n, StringComparer.OrdinalIgnoreCase)).Order(StringComparer.OrdinalIgnoreCase))
             _nets[net] = Plan(net);
@@ -77,6 +89,7 @@ public sealed class Autorouter
             var all = _board.Shapes.DefaultIfEmpty(new CopperShape { Source = board, Kind = PcbScopeTest.Region, Layer = 0, Lines = [(default, default)] }.Measure()).ToList();
             (minX, minY, maxX, maxY) = (all.Min(s => s.MinX) - margin, all.Min(s => s.MinY) - margin, all.Max(s => s.MaxX) + margin, all.Max(s => s.MaxY) + margin);
         }
+        if (_options.MayMove is not null) Lift(Movable);
         // The grid keeps to whole steps from the format's origin, so that tracks fall on round numbers.
         _origin = new Pt(Math.Floor(minX / _pitch) * _pitch, Math.Floor(minY / _pitch) * _pitch);
         _gridWidth = (int)Math.Ceiling((maxX - _origin.X) / _pitch) + 1;
@@ -100,7 +113,8 @@ public sealed class Autorouter
         var layers = new List<(int Layer, double Width, double Min)>();
         foreach (var layer in _layers.Where(l => _rules.MayRoute(net, l)))
         {
-            if (_rules.TrackWidth(net, layer) is { } w) layers.Add((layer, w.Preferred.ToRaw(), w.Min.ToRaw()));
+            if (_rules.PairGap(net, layer)?.Width is { } side) layers.Add((layer, side.Preferred.ToRaw(), side.Min.ToRaw()));
+            else if (_rules.TrackWidth(net, layer) is { } w) layers.Add((layer, w.Preferred.ToRaw(), w.Min.ToRaw()));
             else if (!_rules.HasWidthRule(net, layer)) layers.Add((layer, _options.DefaultWidth.ToRaw(), _options.DefaultWidth.ToRaw()));
         }
         var via = _rules.ViaSize(net);
@@ -130,11 +144,17 @@ public sealed class Autorouter
         var work = new List<NetPlan>();
         foreach (var net in _nets.Values)
         {
-            net.Islands = BoardConnectivity.Islands(_board, net.Net, []);
-            if (Open(net).Count < 2) continue;
+            net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
+            if (Open(net).Count < 2)
+            {
+                // Joined, but it may have to make way.
+                if (net.Routes.Count == 0) continue;
+                net.Order = Extent(net);
+                work.Add(net);
+                continue;
+            }
             var pad = Open(net)[0].First(s => s.Source is IPcbPad);
-            if (_pairNets.Contains(net.Net)) skipped.Add(new RoutingFailure(net.Net, LayoutBoard.Describe(pad), Middle(pad).ToCoordPoint(), "Differential pairs are not routed yet.", []));
-            else if (net.Layers.Length == 0) skipped.Add(new RoutingFailure(net.Net, LayoutBoard.Describe(pad), Middle(pad).ToCoordPoint(), "Its rules leave it no layer to be routed on.", []));
+            if (net.Layers.Length == 0) skipped.Add(new RoutingFailure(net.Net, LayoutBoard.Describe(pad), Middle(pad).ToCoordPoint(), "Its rules leave it no layer to be routed on.", []));
             else
             {
                 net.Order = Extent(net);
@@ -142,8 +162,12 @@ public sealed class Autorouter
             }
         }
 
-        // Short nets first: they have the fewest ways to go.
-        var todo = work.OrderBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
+        PlanPairs(work);
+        // Pairs first, since they need the most room; then short nets, which have the fewest ways to go.
+        List<NetPlan> Sorted(IEnumerable<NetPlan> nets) => nets.Select(n => n.Pair?.P ?? n).Distinct()
+            .OrderBy(n => n.Pair is null).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
+        var lifted = work.SelectMany(n => n.Routes).ToList();
+        var todo = Sorted(work.Where(n => Open(n).Count > 1));
         int pass = 0, conflicts = 0;
         var congestion = 2f;
         while (todo.Count > 0)
@@ -152,10 +176,11 @@ public sealed class Autorouter
             foreach (var net in todo)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Join(net, congestion);
+                JoinAll(net, congestion);
                 progress?.Report(new RoutingProgress(pass, net.Net, _nets.Values.Sum(n => n.Routes.Count), conflicts, _nets.Values.Sum(n => n.Failures.Count)));
             }
-            var clashing = Clashes(bump: true);
+            // Two that keep wanting one place need more to part them than ones that have just met.
+            var clashing = Clashes(bump: true, 1 + pass * 0.3f);
             conflicts = clashing.Count;
             if (conflicts == 0) break;
             var last = pass >= _options.MaxPasses || _options.TimeLimit is { } limit && clock.Elapsed > limit;
@@ -163,33 +188,121 @@ public sealed class Autorouter
             {
                 // Settle: take out the route most in the way until none is, then look for free ways for those taken out.
                 var removed = new HashSet<NetPlan>();
-                foreach (var c in clashing) Log?.Invoke($"clash {c.Key.Net.Net} x{c.Value} " + string.Join(" ", c.Key.Runs.Select(r => $"L{r.Layer} {r.Points[0].X / LayoutBoard.Millimetre:0.00},{r.Points[0].Y / LayoutBoard.Millimetre:0.00}>{r.Points[^1].X / LayoutBoard.Millimetre:0.00},{r.Points[^1].Y / LayoutBoard.Millimetre:0.00}")));
                 while (clashing.Count > 0)
                 {
                     var worst = clashing.OrderByDescending(c => c.Value).ThenBy(c => c.Key.Net.Net, StringComparer.OrdinalIgnoreCase).First().Key;
-                    Remove(worst);
-                    removed.Add(worst.Net);
+                    TakeOut(worst);
+                    removed.Add(worst.Net.Pair?.P ?? worst.Net);
                     clashing = Clashes(bump: false);
                 }
                 _keepAll = true;
-                foreach (var net in removed.OrderBy(n => n.Order))
+                foreach (var net in Sorted(removed))
                 {
-                    net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
-                    Join(net, 0);
+                    FindIslands(net);
+                    JoinAll(net, 0);
                 }
                 break;
             }
-            foreach (var route in clashing.Keys) Remove(route);
-            todo = clashing.Keys.Select(r => r.Net).Distinct().OrderBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
-            foreach (var net in todo) net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
+            foreach (var route in clashing.Keys) TakeOut(route);
+            todo = Sorted(clashing.Keys.Select(r => r.Net));
+            if (pass % 2 == 1) todo.Reverse();   // nor should the same one always choose first
+            foreach (var net in todo) FindIslands(net);
             congestion = Math.Min(congestion * 1.5f, 500);
         }
 
         foreach (var net in work) Straighten(net);
-        var tracks = work.SelectMany(n => n.Routes).SelectMany(r => r.Runs.SelectMany(run => run.Points.Zip(run.Points.Skip(1))
+        var made = work.SelectMany(n => n.Routes).Where(r => r.Originals is null).ToList();
+        var tracks = made.SelectMany(r => r.Runs.SelectMany(run => run.Points.Zip(run.Points.Skip(1))
             .Select(s => new RoutedTrack(r.Net.Net, run.Layer, s.First.ToCoordPoint(), s.Second.ToCoordPoint(), Coord.FromRaw((int)Math.Round(run.Width)))))).ToList();
-        return new RoutingResult(tracks, work.SelectMany(n => n.Routes).SelectMany(r => r.Vias).ToList(),
-            skipped.Concat(work.SelectMany(n => n.Failures.Values)).ToList(), work.Sum(n => n.Routes.Count), pass);
+        return new RoutingResult(tracks, made.SelectMany(r => r.Vias).ToList(), skipped.Concat(work.SelectMany(n => n.Failures.Values)).ToList(), made.Count, pass)
+        {
+            Pairs = _pairs.Where(p => p.P.Routes.Concat(p.N.Routes).Any(r => r.Originals is null)).Select(Report).ToList(),
+            Removed = lifted.Where(r => !r.Net.Routes.Contains(r)).SelectMany(r => r.Originals!).ToList(),
+        };
+    }
+
+    // Takes the tracks and vias that may move as routes of ours: what lies joined between pads is one.
+    private void Lift(Func<object, bool> movable)
+    {
+        var parts = _document.Tracks.Where(t => movable(t)).Select(t => (Net: t.NetName!, Object: (object)t))
+            .Concat(_document.Vias.Where(v => movable(v)).Select(v => (Net: v.NetName!, Object: (object)v))).ToLookup(o => o.Net, o => o.Object, StringComparer.OrdinalIgnoreCase);
+        foreach (var net in _nets.Values)
+        {
+            var pads = _board.ByNet[net.Net].Where(s => s.Source is IPcbPad).ToList();
+            var pieces = parts[net.Net].Select(o =>
+            {
+                var piece = new Wiring { Net = net };
+                if (o is IPcbTrack t) piece.Runs.Add((t.Layer, [Pt.Of(t.Start), Pt.Of(t.End)], t.Width.ToRaw()));
+                else if (o is IPcbVia v) piece.Vias.Add(new RoutedVia(net.Net, v.Location, v.Diameter, v.HoleSize, v.StartLayer, v.EndLayer));
+                Shape(piece);
+                return (Object: o, Piece: piece, Pads: pads.Where(p => piece.Shapes.Any(s => Touch(s, p))).Select(p => p.Source).ToHashSet(ReferenceEqualityComparer.Instance));
+            }).ToList();
+            var group = Enumerable.Range(0, pieces.Count).ToArray();
+            int Root(int i) => group[i] == i ? i : group[i] = Root(group[i]);
+            for (var i = 0; i < pieces.Count; i++)
+                for (var j = 0; j < i; j++)
+                    if (Root(i) != Root(j) && !pieces[i].Pads.Overlaps(pieces[j].Pads) && pieces[i].Piece.Shapes.Any(s => pieces[j].Piece.Shapes.Any(o => Touch(s, o)))) group[Root(i)] = Root(j);
+            foreach (var g in Enumerable.Range(0, pieces.Count).GroupBy(Root))
+            {
+                var whole = new Wiring
+                {
+                    Net = net, Runs = g.SelectMany(i => pieces[i].Piece.Runs).ToList(), Vias = g.SelectMany(i => pieces[i].Piece.Vias).ToList(), Originals = g.Select(i => pieces[i].Object).ToList(),
+                };
+                Shape(whole);
+                Add(whole);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Routes a board and pours its zones, in turn, until all is joined or nothing more can be: new tracks cut up what is
+    /// poured, and a pour may leave pads out that it used to reach. Each round after the first may move what the ones before it
+    /// laid. The result is on the board.
+    /// </summary>
+    /// <param name="board">The board.</param>
+    /// <param name="pour">Pours the board's zones, in place of their earlier copper.</param>
+    /// <param name="options">How to route it.</param>
+    /// <param name="rounds">How many rounds at most.</param>
+    /// <param name="progress">Told of each net as it is worked on.</param>
+    /// <param name="cancellationToken">Stops the work, leaving the board as the last whole round did.</param>
+    /// <returns>What each round did.</returns>
+    public static IReadOnlyList<RoutingResult> RouteAndPour(IPcbDocument board, Action pour, RoutingOptions? options = null, int rounds = 10,
+        IProgress<RoutingProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        options ??= new RoutingOptions();
+        var laid = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var results = new List<RoutingResult>();
+        pour();
+        for (var round = 0; round < rounds; round++)
+        {
+            var result = new Autorouter(board, options with { MayMove = o => laid.Contains(o) || options.MayMove?.Invoke(o) == true }).Route(progress, cancellationToken);
+            results.Add(result);
+            if (result.Connections == 0 && result.Removed.Count == 0) break;
+            laid.ExceptWith(result.Removed);
+            laid.UnionWith(result.Apply(board));
+            pour();
+        }
+        return results;
+    }
+
+    private void JoinAll(NetPlan net, float congestion)
+    {
+        if (net.Pair is { } pair) JoinPair(pair, congestion);
+        else Join(net, congestion);
+    }
+
+    private void FindIslands(NetPlan net)
+    {
+        foreach (var n in net.Pair is { } pair ? [pair.P, pair.N] : new[] { net })
+            n.Islands = BoardConnectivity.Islands(_board, n.Net, n.Routes.SelectMany(r => r.Shapes).ToList());
+    }
+
+    // Takes a route out; with one of a pair's goes all of the pair.
+    private void TakeOut(Wiring route)
+    {
+        if (route.Net.Pair is { } pair)
+            foreach (var r in pair.P.Routes.Concat(pair.N.Routes).ToList()) Remove(r);
+        else if (route.Net.Routes.Contains(route)) Remove(route);
     }
 
     // The pieces of a net that want joining: those with a pad, and the poured copper they can be joined to.
@@ -219,21 +332,24 @@ public sealed class Autorouter
             var source = open.Where(i => !i.Any(s => net.Failures.ContainsKey(s.Source))).OrderBy(i => i.Any(s => s.Kind == PcbScopeTest.Zone)).ThenBy(i => i.Count).FirstOrDefault();
             if (source is null || open.Count(i => !ReferenceEquals(i, source)) == 0) return;
             var others = net.Islands.Where(i => !ReferenceEquals(i, source) && (i.Any(s => s.Source is IPcbPad) || i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
-            if (Find(net, source, others, congestion) is { } found)
-            {
-                Add(found.Route);
-                // The way there may touch other pieces of the net as well.
-                foreach (var touched in found.Touched) net.Islands.Remove(touched);
-                net.Islands.Remove(source);
-                net.Islands.Add([.. source, .. found.Route.Shapes, .. found.Touched.SelectMany(t => t)]);
-                continue;
-            }
+            if (Connect(net, source, others, congestion)) continue;
             // Two pieces that cannot be joined are one failure, not two.
             if (open.Count == 2 && net.Failures.Count > 0 && open.Any(i => i.Any(s => net.Failures.ContainsKey(s.Source)))) return;
         }
     }
 
-    private (Wiring Route, List<List<CopperShape>> Touched)? Find(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, float congestion)
+    private bool Connect(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, float congestion, bool quiet = false)
+    {
+        if (Find(net, source, others, congestion, quiet) is not { } found) return false;
+        Add(found.Route);
+        // The way there may touch other pieces of the net as well.
+        foreach (var touched in found.Touched) net.Islands.Remove(touched);
+        net.Islands.Remove(source);
+        net.Islands.Add([.. source, .. found.Route.Shapes, .. found.Touched.SelectMany(t => t)]);
+        return true;
+    }
+
+    private (Wiring Route, List<List<CopperShape>> Touched)? Find(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, float congestion, bool quiet)
     {
         // Look round the nearest pair of shapes first, then farther, then everywhere.
         var near = (Distance: double.MaxValue, From: source[0], To: source[0]);
@@ -242,14 +358,23 @@ public sealed class Autorouter
                 if (Apart(s, t) is var d && d < near.Distance) near = (d, s, t);
         var margins = new[] { Math.Max(2 * LayoutBoard.Millimetre, near.Distance * 0.5), Math.Max(10 * LayoutBoard.Millimetre, near.Distance * 1.5), double.PositiveInfinity };
         var narrow = net.MinWidths.Zip(net.Widths).Any(w => w.First < w.Second - 1);
-        foreach (var margin in margins)
+        bool Within(List<CopperShape> shapes)
+        {
+            var (x0, y0, x1, y1) = _search.Bounds;
+            // Poured copper can be left by a via too, which is not among the starts.
+            return !_board.Planes.ContainsValue(net.Net) && shapes.All(s => s.Kind != PcbScopeTest.Zone && s.MinX > x0 && s.MinY > y0 && s.MaxX < x1 && s.MaxY < y1);
+        }
+        foreach (var margin in quiet ? margins[..2] : margins)
+        {
+            var walled = true;
             foreach (var widths in narrow ? new[] { net.Widths, net.MinWidths } : [net.Widths])
             {
-                if (!Prepare(net, source, others, near.From, near.To, margin, widths, out var starts, out var landings)) { Log?.Invoke($"{net.Net} {LayoutBoard.Describe(source[0])}: no start"); continue; }
-                var end = _search.Run(starts, (float)_options.ViaCost.ToMm(), InPadCost, congestion, Across(), Along(), _ct);
-                if (end < 0) { Log?.Invoke($"{net.Net} {LayoutBoard.Describe(source[0])}: no path, margin {margin / LayoutBoard.Millimetre:0.0}, explored {_search.Explored} of {_search.Cells}, starts {starts.Count}"); continue; }
+                if (!Prepare(net, source, others, near.From, near.To, margin, widths, out var starts, out var landings)) { walled = false; continue; }
+                var end = Search(starts);
+                walled &= end < 0 && !_search.LeftWindow && Within(source);
+                if (end < 0) continue;
                 var route = Build(net, _search.PathTo(end), widths, landings);
-                if (Obstructed(route)) { Log?.Invoke($"{net.Net} {LayoutBoard.Describe(source[0])}: obstructed {string.Join(" ", route.Shapes.Where(s => Hits(s, _board.Index) || OffBoard(s)).Select(s => $"{s.Kind} L{s.Layer} {s.Lines[0].A.X / LayoutBoard.Millimetre:0.000},{s.Lines[0].A.Y / LayoutBoard.Millimetre:0.000}-{s.Lines[0].B.X / LayoutBoard.Millimetre:0.000},{s.Lines[0].B.Y / LayoutBoard.Millimetre:0.000} edge {OffBoard(s)}"))}"); continue; }
+                if (Obstructed(route)) continue;
                 // A way of no length: the pieces already lie over each other.
                 var copper = route.Shapes.Count > 0 ? route.Shapes : source;
                 var touched = net.Islands.Where(o => !ReferenceEquals(o, source) && o.Any(t => copper.Any(r => Touch(r, t)))).ToList();
@@ -257,12 +382,20 @@ public sealed class Autorouter
                     touched.AddRange(others.Where(o => !touched.Contains(o) && o.Any(s => _board.Holes.Any(h => h.IsPlated && ReferenceEquals(h.Source, s.Source)))));
                 if (touched.Count > 0) return (route, touched);
             }
+            // Where neither end can be left, or reached, a wider look finds nothing more.
+            if (walled) break;
+            if (others.Count == 1 && !others[0].Any(s => s.Kind == PcbScopeTest.Zone) && !double.IsPositiveInfinity(margin) && Prepare(net, others[0], [source], near.To, near.From, margin, net.MinWidths, out var back, out _)
+                && Search(back) < 0 && !_search.LeftWindow && Within(others[0])) break;
+        }
+        int Search(List<(int, float)> from) => _search.Run(from, (float)_options.ViaCost.ToMm(), InPadCost, congestion, Across(), Along(), _ct);
+        if (quiet) return null;
+        if (Prepare(net, source, others, near.From, near.To, margins[1], net.MinWidths, out var again, out _)) Search(again);
         // Which end is walled in? The one from which less can be reached.
         var pad = source.FirstOrDefault(s => s.Source is IPcbPad) ?? source[0];
         var (at, blockers, explored) = (pad, Blockers(net), _search.Explored);
         if (others.FirstOrDefault(o => o.Contains(near.To)) is { } target2 && target2.FirstOrDefault(s => s.Source is IPcbPad) is { } far
-            && Prepare(net, target2, [source], near.To, near.From, double.PositiveInfinity, net.MinWidths, out var back, out _)
-            && _search.Run(back, (float)_options.ViaCost.ToMm(), InPadCost, congestion, Across(), Along(), _ct) < 0 && _search.Explored < explored)
+            && Prepare(net, target2, [source], near.To, near.From, margins[1], net.MinWidths, out var back2, out _)
+            && Search(back2) < 0 && _search.Explored < explored)
             (at, blockers) = (far, Blockers(net));
         net.Failures[pad.Source] = new RoutingFailure(net.Net, LayoutBoard.Describe(at), Middle(at).ToCoordPoint(),
             _keepAll ? "Every way is taken by other tracks." : "There is no way through.", blockers);
@@ -282,19 +415,42 @@ public sealed class Autorouter
     private float[] Across() => _search.Layers.Select(l => Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 0 ? 1.3f : 1f).ToArray();
     private float[] Along() => _search.Layers.Select(l => Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 1 ? 1.3f : 1f).ToArray();
 
-    // Draws up the window: what is in the way of this net, where it starts and where it can end.
+    // Draws up the window for a connection, with where it starts and where it can end.
     private bool Prepare(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, CopperShape from, CopperShape to, double margin, double[] widths,
         out List<(int, float)> starts, out Dictionary<int, Pt> landings)
     {
-        int Cell(double v, double o) => (int)Math.Clamp((v - o) / _pitch, -1e6, 1e6);
-        if (double.IsPositiveInfinity(margin)) _search.Begin(0, 0, _gridWidth, _gridHeight, net.Layers, net.Layers.Select(l => _history[l]).ToArray());
-        else
-            _search.Begin(Cell(Math.Min(from.MinX, to.Kind == PcbScopeTest.Zone ? from.MinX : to.MinX) - margin, _origin.X), Cell(Math.Min(from.MinY, to.Kind == PcbScopeTest.Zone ? from.MinY : to.MinY) - margin, _origin.Y),
-                Cell(Math.Max(from.MaxX, to.Kind == PcbScopeTest.Zone ? from.MaxX : to.MaxX) + margin, _origin.X), Cell(Math.Max(from.MaxY, to.Kind == PcbScopeTest.Zone ? from.MaxY : to.MaxY) + margin, _origin.Y),
-                net.Layers, net.Layers.Select(l => _history[l]).ToArray());
+        var end = to.Kind == PcbScopeTest.Zone ? from : to;
+        Draw(net, widths, net.ViaDiameter.ToRaw() / 2.0, net.ViaHole.ToRaw() / 2.0, Math.Min(from.MinX, end.MinX) - margin, Math.Min(from.MinY, end.MinY) - margin,
+            Math.Max(from.MaxX, end.MaxX) + margin, Math.Max(from.MaxY, end.MaxY) + margin);
+        landings = new Dictionary<int, Pt>();
+        starts = [];
+        foreach (var s in source)
+            if (Array.IndexOf(net.Layers, s.Layer) is var slot and >= 0)
+                foreach (var (cell, landing) in Doors(net, s, widths[slot]))
+                {
+                    var node = _search.NodeOf(slot, cell);
+                    starts.Add((node, landing is { } p ? (float)(Distance(p, _search.Centre(cell)) / LayoutBoard.Millimetre) : 0));
+                    if (landing is { } q) landings[node] = q;
+                }
+        foreach (var s in others.SelectMany(o => o))
+        {
+            if (s.Kind == PcbScopeTest.Zone) _search.MarkVia(GridSearch.Goal, [], s.Areas, 0);
+            if (Array.IndexOf(net.Layers, s.Layer) is var slot and >= 0)
+                foreach (var (cell, landing) in Doors(net, s, widths[slot]))
+                {
+                    _search.SetGoal(slot, cell);
+                    if (landing is { } q) landings[_search.NodeOf(slot, cell)] = q;
+                }
+        }
+        if (_board.Planes.Values.Contains(net.Net, StringComparer.OrdinalIgnoreCase) && _board.Edge is { } plane) _search.MarkVia(GridSearch.Goal, [], [plane], 0);
+        return starts.Count > 0;
+    }
 
-        var viaRadius = net.ViaDiameter.ToRaw() / 2.0;
-        var holeRadius = net.ViaHole.ToRaw() / 2.0;
+    // Draws up a window: what is in the way there of a net, or of a pair as one wide track with vias to hold both of its.
+    private void Draw(NetPlan net, double[] widths, double viaRadius, double holeRadius, double left, double bottom, double right, double top, PairPlan? pair = null)
+    {
+        int Cell(double v, double o) => (int)Math.Clamp((v - o) / _pitch, -1e6, 1e6);
+        _search.Begin(Cell(left, _origin.X), Cell(bottom, _origin.Y), Cell(right, _origin.X), Cell(top, _origin.Y), net.Layers, net.Layers.Select(l => _history[l]).ToArray());
         var reach = _rules.LargestClearance + Math.Max(viaRadius, widths.Max() / 2) + 2 * _pitch;
         var (x0, y0, x1, y1) = _search.Bounds;
 
@@ -325,12 +481,18 @@ public sealed class Autorouter
             var slot = Array.IndexOf(net.Layers, layer);
             var track = new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = net.Net };
             var via = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net };
+            var track2 = pair is null ? track : new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = pair.N.Net };
+            var via2 = pair is null ? via : new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = pair.N.Net };
+            double Clear(CopperShape one, CopperShape other, CopperShape s) => pair is null || Same(s.Net, other.Net) && !s.IsBareHole ? _rules.Clearance(one, s)
+                : Same(s.Net, one.Net) && !s.IsBareHole ? _rules.Clearance(other, s) : Math.Max(_rules.Clearance(one, s), _rules.Clearance(other, s));
             foreach (var index in new[] { _board.Index, _routed })
             {
-                var soft = ReferenceEquals(index, _routed) && !_keepAll;
+                var routed = ReferenceEquals(index, _routed) && !_keepAll;
                 foreach (var s in index.Near(layer, x0 - reach, y0 - reach, x1 + reach, y1 + reach))
                 {
-                    var own = string.Equals(s.Net, net.Net, StringComparison.OrdinalIgnoreCase);
+                    // The other half of a pair does not move while its legs are laid.
+                    var soft = routed && !(_partnerStays && net.Pair is { } both && Same(s.Net, ReferenceEquals(net, both.P) ? both.N.Net : both.P.Net));
+                    var own = pair is null && Same(s.Net, net.Net);
                     if (s.Kind == PcbScopeTest.Zone && !_options.KeepClearOfZones) continue;
                     if (own && !s.IsBareHole)
                     {
@@ -340,11 +502,11 @@ public sealed class Autorouter
                     }
                     if (slot >= 0)
                     {
-                        var d = widths[slot] / 2 + _rules.Clearance(track, s) + s.Radius + s.Slack - 1;
+                        var d = widths[slot] / 2 + Clear(track, track2, s) + s.Radius + s.Slack - 1;
                         foreach (var (a, b) in s.Lines) _search.BlockLine(soft, slot, a, b, d);
                         foreach (var area in s.Areas) _search.BlockArea(soft, slot, area, d);
                     }
-                    _search.MarkVia(soft ? GridSearch.Soft : GridSearch.Hard, s.Lines, s.Areas, viaRadius + _rules.Clearance(via, s) + s.Radius + s.Slack - 1);
+                    _search.MarkVia(soft ? GridSearch.Soft : GridSearch.Hard, s.Lines, s.Areas, viaRadius + Clear(via, via2, s) + s.Radius + s.Slack - 1);
                 }
             }
         }
@@ -354,31 +516,10 @@ public sealed class Autorouter
                 _search.MarkVia(GridSearch.Hard, [(Pt.Of(h.Start), Pt.Of(h.End))], [], holeRadius + h.Diameter.ToRaw() / 2.0 + betweenHoles - 1);
         foreach (var s in _routed.Near(_board.Signal[0], x0 - reach, y0 - reach, x1 + reach, y1 + reach))
             if (s.Source is RoutedVia v)
-                _search.MarkVia(_keepAll || string.Equals(s.Net, net.Net, StringComparison.OrdinalIgnoreCase) ? GridSearch.Hard : GridSearch.Soft, s.Lines, [], holeRadius + v.HoleSize.ToRaw() / 2.0 + betweenHoles - 1);
-
-        landings = new Dictionary<int, Pt>();
-        starts = [];
-        foreach (var s in source)
-            if (Array.IndexOf(net.Layers, s.Layer) is var slot and >= 0)
-                foreach (var (cell, landing) in Doors(net, s, widths[slot]))
-                {
-                    var node = _search.NodeOf(slot, cell);
-                    starts.Add((node, landing is { } p ? (float)(Distance(p, _search.Centre(cell)) / LayoutBoard.Millimetre) : 0));
-                    if (landing is { } q) landings[node] = q;
-                }
-        foreach (var s in others.SelectMany(o => o))
-        {
-            if (s.Kind == PcbScopeTest.Zone) _search.MarkVia(GridSearch.Goal, [], s.Areas, 0);
-            if (Array.IndexOf(net.Layers, s.Layer) is var slot and >= 0)
-                foreach (var (cell, landing) in Doors(net, s, widths[slot]))
-                {
-                    _search.SetGoal(slot, cell);
-                    if (landing is { } q) landings[_search.NodeOf(slot, cell)] = q;
-                }
-        }
-        if (_board.Planes.Values.Contains(net.Net, StringComparer.OrdinalIgnoreCase) && _board.Edge is { } plane) _search.MarkVia(GridSearch.Goal, [], [plane], 0);
-        return starts.Count > 0;
+                _search.MarkVia(_keepAll || Same(s.Net, net.Net) || pair is not null && Same(s.Net, pair.N.Net) ? GridSearch.Hard : GridSearch.Soft, s.Lines, [], holeRadius + v.HoleSize.ToRaw() / 2.0 + betweenHoles - 1);
     }
+
+    private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private double HoleGap(string net) => _rules.HoleToHole(net) ?? 0.2 * LayoutBoard.Millimetre;
 
@@ -387,6 +528,9 @@ public sealed class Autorouter
     // The cells a track can leave or reach a shape by, each with the point of the shape it runs on to.
     private List<(int Cell, Pt? Landing)> Doors(NetPlan net, CopperShape s, double width)
     {
+        if (s.Source is Wiring { Ends: { } ends })
+            return ends.Where(e => Distance(e, s.Lines[0].A) < 1 || Distance(e, s.Lines[0].B) < 1)
+                .SelectMany(e => _search.CellsNear(e).Where(c => Free(net, s.Layer, _search.Centre(c), e, width)).Select(c => (c, (Pt?)e))).ToList();
         var cells = _search.CellsOn(s);
         if (s.Kind == PcbScopeTest.Zone || s.Kind is PcbScopeTest.Region or PcbScopeTest.Fill && cells.Count > 0) return cells.Select(c => (c, (Pt?)null)).ToList();
         Pt Landing(Pt from)
@@ -518,7 +662,7 @@ public sealed class Autorouter
     }
 
     // The routes in each other's way, with how many places each is; and makes those places dearer from now on.
-    private Dictionary<Wiring, int> Clashes(bool bump)
+    private Dictionary<Wiring, int> Clashes(bool bump, float weight = 1)
     {
         var clashes = new Dictionary<Wiring, int>();
         var owner = new Dictionary<CopperShape, Wiring>(ReferenceEqualityComparer.Instance);
@@ -535,19 +679,19 @@ public sealed class Autorouter
                         (gap, required) = Math.Min(gap - required, gap + s.Radius + other.Radius - (v.HoleSize.ToRaw() + w.HoleSize.ToRaw()) / 2.0 - HoleGap(s.Net!)) is var least ? (least, 0) : default;
                     if (gap >= required - 2) continue;
                     clashes[r] = clashes.GetValueOrDefault(r) + 1;
-                    if (bump) Bump(s.Layer, at);
+                    if (bump) Bump(s.Layer, at, weight);
                 }
         return clashes;
     }
 
-    private void Bump(int layer, Pt at)
+    private void Bump(int layer, Pt at, float weight)
     {
         if (!_history.TryGetValue(layer, out var history)) return;
         int x = (int)((at.X - _origin.X) / _pitch) >> 1, y = (int)((at.Y - _origin.Y) / _pitch) >> 1, width = (_gridWidth + 1) / 2;
         for (var dy = -1; dy <= 1; dy++)
             for (var dx = -1; dx <= 1; dx++)
                 if (x + dx >= 0 && x + dx < width && y + dy >= 0 && (y + dy) * width + x + dx < history.Length)
-                    history[(y + dy) * width + x + dx] += dx == 0 && dy == 0 ? 0.5f : 0.25f;
+                    history[(y + dy) * width + x + dx] += weight * (dx == 0 && dy == 0 ? 0.5f : 0.25f);
     }
 
     // What the last search ran up against.
@@ -571,7 +715,7 @@ public sealed class Autorouter
     // Takes corners out of a net's tracks where there is room, as long as all that was joined stays joined.
     private void Straighten(NetPlan net)
     {
-        foreach (var route in net.Routes.ToList())
+        foreach (var route in net.Routes.Where(r => r.Ends is null && r.Originals is null).ToList())
         {
             var before = route.Runs.Select(r => r.Points).ToList();
             var after = route.Runs.Select(r => Shorten(net, r.Layer, r.Points, r.Width)).ToList();

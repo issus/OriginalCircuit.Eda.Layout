@@ -10,7 +10,8 @@ internal sealed class LayoutBoard
     public const double Millimetre = 1e7 / 25.4;
     private const double CurveTolerance = 100;   // how far a chord may stray from its arc
 
-    public LayoutBoard(IPcbDocument board, BoardRules rules)
+    // Leaves out the tracks and vias asked for, as if they were not there.
+    public LayoutBoard(IPcbDocument board, BoardRules rules, Func<object, bool>? leaveOut = null)
     {
         Board = board;
         Rules = rules;
@@ -18,7 +19,7 @@ internal sealed class LayoutBoard
         Signal = Copper.Where(l => l.Kind == PcbLayerKind.Signal).Select(l => l.Id).ToArray();
         Planes = Copper.Where(l => l is { Kind: PcbLayerKind.Plane, PlaneNet: not null }).ToDictionary(l => l.Id, l => l.PlaneNet!);
 
-        foreach (var c in board.GetCopper())
+        foreach (var c in board.GetCopper().Where(c => leaveOut?.Invoke(c.Source) != true))
             Shapes.Add(new CopperShape
             {
                 Source = c.Source, Kind = c.Kind, Layer = c.Layer, Net = c.NetName, Component = c.Component, Zone = c.Zone,
@@ -28,7 +29,7 @@ internal sealed class LayoutBoard
                 Radius = c.Radius.ToRaw(), Slack = c.Tolerance.ToRaw(),
             }.Measure());
 
-        Holes = board.GetHoles();
+        Holes = leaveOut is null ? board.GetHoles() : board.GetHoles().Where(h => !leaveOut(h.Source)).ToList();
         var covered = Shapes.Select(s => (s.Source, s.Layer)).ToHashSet();
         foreach (var h in Holes)
             foreach (var layer in h.Layers.Where(Signal.Contains))

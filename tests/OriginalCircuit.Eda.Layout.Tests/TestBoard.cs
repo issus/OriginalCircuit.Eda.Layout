@@ -142,9 +142,9 @@ internal sealed class TestBoard : IPcbDocument
     public void AddPad(IPcbPad pad) => throw new NotSupportedException();
     public bool RemovePad(IPcbPad pad) => throw new NotSupportedException();
     public void AddVia(IPcbVia via) => throw new NotSupportedException();
-    public bool RemoveVia(IPcbVia via) => throw new NotSupportedException();
+    public bool RemoveVia(IPcbVia via) => ViaList.Remove((Via)via);
     public void AddTrack(IPcbTrack track) => throw new NotSupportedException();
-    public bool RemoveTrack(IPcbTrack track) => throw new NotSupportedException();
+    public bool RemoveTrack(IPcbTrack track) => TrackList.Remove((Track)track);
     public void AddArc(IPcbArc arc) => throw new NotSupportedException();
     public bool RemoveArc(IPcbArc arc) => throw new NotSupportedException();
     public void AddText(IPcbText text) => throw new NotSupportedException();

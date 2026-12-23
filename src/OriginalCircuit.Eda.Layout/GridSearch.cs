@@ -3,10 +3,21 @@ namespace OriginalCircuit.Eda.Layout;
 // A cheapest-path search over a window of the routing grid. A track runs from a cell's centre to one of its eight
 // neighbours'; whether each such step comes too near something is worked out exactly, so a cell a track can pass one way
 // and not another is no obstacle. "Hard" is what may never be crossed, "soft" what other new tracks take up for now.
+internal sealed class Steering
+{
+    public required Func<int, int, bool> Leaves { get; init; }    // whether a way may leave a start in a direction
+    public required Func<int, int, bool> Arrives { get; init; }   // whether it may reach a goal in one
+    public required Dictionary<int, float> GoalCost { get; init; }
+    public required int TurnSteps { get; init; }   // within how many steps a way may turn by no more than a right angle
+    public static (int X, int Y) Step(int direction) => GridSearch.StepOf(direction);
+}
+
 internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gridHeight)
 {
     public const byte Hard = 1, Soft = 2, Goal = 4, InPad = 8;
     private static readonly int[] Dx = [1, 1, 0, -1, -1, -1, 0, 1], Dy = [0, 1, 1, 1, 0, -1, -1, -1];
+
+    internal static (int X, int Y) StepOf(int direction) => (Dx[direction], Dy[direction]);
 
     private byte[] _hard = [], _soft = [], _goal = [], _via = [], _done = [], _from = [];
     private float[] _g = [];
@@ -20,6 +31,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
     public int Height { get; private set; }
     public int[] Layers { get; private set; } = [];
     public int Explored { get; private set; }
+    public bool LeftWindow { get; private set; }   // whether the last search wanted to go on past the window's edge
 
     public void Begin(int x0, int y0, int x1, int y1, int[] layers, float[][] history)
     {
@@ -139,6 +151,9 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         return cells.Order().ToList();
     }
 
+    // The cells within a distance of a point.
+    public IEnumerable<(int Cell, double Distance)> CellsWithin(Pt p, double distance) => Around(p, p, distance).Select(c => (c.Y * Width + c.X, c.D));
+
     // The cells round a point.
     public IEnumerable<int> CellsNear(Pt p)
     {
@@ -208,11 +223,12 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
 
     // Finds the cheapest way from the starts to a goal, or -1. A node past the last layer's is a via that ends the way, on a
     // plane or zone. Lengths and costs are in millimetres; congestion is what a millimetre over a soft obstacle costs extra.
-    public int Run(IEnumerable<(int Node, float Cost)> starts, float viaCost, float inPadCost, float congestion, float[] across, float[] along, CancellationToken ct)
+    public int Run(IEnumerable<(int Node, float Cost)> starts, float viaCost, float inPadCost, float congestion, float[] across, float[] along, CancellationToken ct, Steering? steer = null)
     {
         var layers = Layers.Length;
         var nodes = _cells * layers;
-        var total = nodes + _cells;
+        var total = nodes + _cells + 1;   // the last is where steered ways end
+        var (finish, arrived) = (total - 1, -1);
         if (_g.Length < total)
         {
             _g = new float[total + total / 4];
@@ -223,6 +239,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         Array.Clear(_done, 0, total);
         _open.Clear();
         Explored = 0;
+        LeftWindow = false;
 
         // How far any goal is at least: the way to the box round them all.
         int gx0 = int.MaxValue, gy0 = int.MaxValue, gx1 = -1, gy1 = -1;
@@ -233,7 +250,11 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         }
         for (var i = 0; i < nodes; i++) if (_goal[i] != 0) Reach(i % _cells);
         for (var i = 0; i < _cells; i++) if ((_via[i] & (Goal | Hard)) == Goal) Reach(i);
-        if (gx1 < 0) return -1;
+        if (gx1 < 0)
+        {
+            LeftWindow = true;   // there may be one farther off
+            return -1;
+        }
         var step = (float)(pitch / LayoutBoard.Millimetre);
         float Ahead(int x, int y)
         {
@@ -254,26 +275,39 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         {
             if (_done[node] != 0) continue;
             _done[node] = 1;
-            if (node >= nodes || _goal[node] != 0) return node;
+            if (node == finish) return arrived;
+            if (node >= nodes || _goal[node] != 0 && steer is null) return node;
             if ((++Explored & 0xFFFF) == 0) ct.ThrowIfCancellationRequested();
             var slot = node / _cells;
             var cell = node - slot * _cells;
             int x = cell % Width, y = cell / Width;
             var g = _g[node];
             var from = _from[node];
+            if (steer is not null && _goal[node] != 0 && from < 8 && steer.Arrives(node, from) && g + steer.GoalCost[node] is var sum && sum < _g[finish])
+            {
+                (_g[finish], arrived) = (sum, node);
+                _open.Enqueue(finish, sum);
+            }
+            // Two tracks side by side cannot turn back at a via either.
+            var before = steer is not null && from is >= 16 and < 255 ? _from[(from - 16) * _cells + cell] : from;
             var history = _history[slot];
             for (var d = 0; d < 8; d++)
             {
                 int nx = x + Dx[d], ny = y + Dy[d];
-                if (nx < 0 || ny < 0 || nx >= Width || ny >= Height) continue;
+                if (nx < 0 || ny < 0 || nx >= Width || ny >= Height)
+                {
+                    LeftWindow |= X0 + nx >= 0 && Y0 + ny >= 0 && X0 + nx < gridWidth && Y0 + ny < gridHeight;
+                    continue;
+                }
                 var next = node + Dx[d] + Dy[d] * Width;
                 if (_done[next] != 0) continue;
                 var (at, bit) = d < 4 ? (node, 1 << d) : (next, 1 << (d - 4));
                 if ((_hard[at] & bit) != 0) continue;
                 var bend = 0f;
-                if (from < 8)
+                if (steer is not null && (from == 255 ? !steer.Leaves(node, d) : TurnsBack(node, d, steer.TurnSteps))) continue;
+                if (before < 8)
                 {
-                    var turn = Math.Abs(from - d);
+                    var turn = Math.Abs(before - d);
                     if (turn > 4) turn = 8 - turn;
                     if (turn > 2) continue;   // no sharp corners
                     bend = turn * 0.4f * step;
@@ -289,7 +323,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
             }
 
             var via = _via[cell];
-            if ((via & Hard) != 0 || from is >= 16 and < 255) continue;
+            if ((via & Hard) != 0 || from is >= 16 and < 255 || steer is not null && from == 255) continue;
             var viaPast = history[((Y0 + y) >> 1) * historyWidth + ((X0 + x) >> 1)];
             var through = g + viaCost * (1 + viaPast) + ((via & Soft) != 0 ? congestion : 0) + ((via & InPad) != 0 ? inPadCost : 0);
             if ((via & Goal) != 0 && through < _g[nodes + cell])
@@ -310,6 +344,23 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         return -1;
     }
 
+    // Whether a step would head back within so many steps of the way to a node.
+    private bool TurnsBack(int node, int direction, int steps)
+    {
+        for (var i = 0; i < steps && _from[node] is var from && from != 255; i++)
+        {
+            if (from >= 16)
+            {
+                node = (from - 16) * _cells + node % _cells;
+                continue;
+            }
+            var turn = Math.Abs(from - direction);
+            if (Math.Min(turn, 8 - turn) > 2) return true;
+            node -= Dx[from] + Dy[from] * Width;
+        }
+        return false;
+    }
+
     // The nodes of a way found, from its start.
     public List<int> PathTo(int node)
     {
@@ -322,6 +373,8 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         path.Reverse();
         return path;
     }
+
+    public float CostOf(int node) => _g[node];
 
     public bool TouchesPad(int cell) => (_via[cell] & InPad) != 0;
 

@@ -45,6 +45,12 @@ public sealed record RoutingOptions
     /// <summary>The via hole where no rule gives one.</summary>
     public Coord DefaultViaHole { get; init; } = Coord.FromMm(0.3);
 
+    /// <summary>
+    /// The tracks and vias on the board that may be taken up when they are in the way, and their nets routed again; null for
+    /// none. Only straight tracks and vias through the whole board can be.
+    /// </summary>
+    public Func<object, bool>? MayMove { get; init; }
+
     /// <summary>When to stop improving and settle for what can be kept; null for no limit.</summary>
     public TimeSpan? TimeLimit { get; init; }
 }
@@ -88,6 +94,18 @@ public sealed record RoutedTrack(string NetName, int Layer, CoordPoint Start, Co
 /// <param name="TouchesPad">Whether it touches a surface pad of its net that is not much larger than it.</param>
 public sealed record RoutedVia(string NetName, CoordPoint Location, Coord Diameter, Coord HoleSize, int StartLayer, int EndLayer, bool TouchesPad = false);
 
+/// <summary>How a differential pair came out. Lengths are of the new tracks, vias left out.</summary>
+/// <param name="Name">The pair.</param>
+/// <param name="PositiveLength">The length of the positive net's tracks.</param>
+/// <param name="NegativeLength">The length of the negative net's.</param>
+/// <param name="CoupledLength">How much of the positive net runs beside the negative one at the pair's gap.</param>
+/// <param name="MaxUncoupledLength">How far its rule lets the two run apart; null when it does not say.</param>
+public sealed record RoutedPair(string Name, Coord PositiveLength, Coord NegativeLength, Coord CoupledLength, Coord? MaxUncoupledLength)
+{
+    /// <summary>The longer of what each net runs away from the other.</summary>
+    public Coord UncoupledLength => Coord.FromRaw(Math.Max(0, Math.Max(PositiveLength.ToRaw(), NegativeLength.ToRaw()) - CoupledLength.ToRaw()));
+}
+
 /// <summary>A part of a net that could not be joined to the rest.</summary>
 /// <param name="NetName">The net.</param>
 /// <param name="From">What could not be joined, in words.</param>
@@ -104,14 +122,28 @@ public sealed record RoutingFailure(string NetName, string From, CoordPoint At, 
 /// <param name="Passes">How many passes it took.</param>
 public sealed record RoutingResult(IReadOnlyList<RoutedTrack> Tracks, IReadOnlyList<RoutedVia> Vias, IReadOnlyList<RoutingFailure> Failures, int Connections, int Passes)
 {
+    /// <summary>The tracks and vias to take off the board (see <see cref="RoutingOptions.MayMove"/>).</summary>
+    public IReadOnlyList<object> Removed { get; init; } = [];
+
+    /// <summary>The differential pairs routed, with how much of each runs side by side.</summary>
+    public IReadOnlyList<RoutedPair> Pairs { get; init; } = [];
+
     /// <summary>Whether every net asked for is fully joined.</summary>
     public bool IsComplete => Failures.Count == 0;
 
-    /// <summary>Puts the tracks and vias on a board.</summary>
+    /// <summary>Takes off the board what was moved, and puts the new tracks and vias on it.</summary>
     /// <param name="board">The board that was routed.</param>
-    public void Apply(IPcbDocument board)
+    /// <returns>The tracks and vias added.</returns>
+    public IReadOnlyList<object> Apply(IPcbDocument board)
     {
-        foreach (var t in Tracks) board.CreateTrack(t.Start, t.End, t.Width, t.Layer, t.NetName);
-        foreach (var v in Vias) board.CreateVia(v.Location, v.Diameter, v.HoleSize, v.StartLayer, v.EndLayer, v.NetName);
+        foreach (var o in Removed)
+        {
+            if (o is IPcbTrack track) board.RemoveTrack(track);
+            else if (o is IPcbVia via) board.RemoveVia(via);
+        }
+        var added = new List<object>(Tracks.Count + Vias.Count);
+        foreach (var t in Tracks) added.Add(board.CreateTrack(t.Start, t.End, t.Width, t.Layer, t.NetName));
+        foreach (var v in Vias) added.Add(board.CreateVia(v.Location, v.Diameter, v.HoleSize, v.StartLayer, v.EndLayer, v.NetName));
+        return added;
     }
 }

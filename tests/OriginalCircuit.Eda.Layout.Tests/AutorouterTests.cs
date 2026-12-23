@@ -167,6 +167,74 @@ public sealed class AutorouterTests
         Assert.DoesNotContain(result.Tracks, t => t.Layer == 2);
     }
 
+    // B runs round A's right-hand pad on a board of one layer, though it could go another way.
+    private static (TestBoard Board, List<object> Wall) WalledIn()
+    {
+        var board = new TestBoard(20, 20, layers: 1);
+        board.AddPad("A", 3, 10);
+        board.AddPad("A", 17, 10);
+        board.AddPad("B", 14, 1);
+        board.AddPad("B", 14, 19);
+        return (board, [board.CreateTrack(P(14, 1), P(14, 19), Mm(0.2), 1, "B")]);
+    }
+
+    [Fact]
+    public void What_is_on_the_board_stays_unless_it_may_move()
+    {
+        var (fixedBoard, _) = WalledIn();
+        Assert.Single(new Autorouter(fixedBoard).Route().Failures);
+
+        var (board, wall) = WalledIn();
+        var result = RouteAndCheck(board, new RoutingOptions { MayMove = wall.Contains });
+
+        Assert.Equal(wall, result.Removed);
+        Assert.DoesNotContain(wall[0], board.TrackList);
+        Assert.Equal(["A", "B"], result.Tracks.Select(t => t.NetName).Distinct().Order());
+    }
+
+    // The pour joins A's pads until B's track cuts it in two; the next round joins them again.
+    [Fact]
+    public void Routing_and_pouring_in_turn_joins_what_the_pour_no_longer_reaches()
+    {
+        var board = new TestBoard(20, 20);
+        board.AddPad("A", 3, 10);
+        board.AddPad("A", 17, 10);
+        board.AddPad("B", 10, 1);
+        board.AddPad("B", 10, 19);
+        var pours = 0;
+        void Pour()
+        {
+            pours++;
+            board.Poured.Clear();
+            var cut = board.TrackList.Any(t => t.NetName == "B" && t.Layer == 1);
+            foreach (var (x0, x1) in cut ? new[] { (1.0, 9.0), (11.0, 19.0) } : [(1.0, 19.0)])
+                board.Poured.Add(new PcbCopperShape(new object(), PcbScopeTest.Zone, 1, "A") { Areas = [new PcbCopperArea([P(x0, 2), P(x1, 2), P(x1, 18), P(x0, 18)], [])] });
+        }
+
+        var rounds = Autorouter.RouteAndPour(board, Pour);
+
+        Assert.True(rounds[^1].IsComplete);
+        Assert.InRange(pours, 2, 6);
+        Assert.All(BoardConnectivity.Find(board), n => Assert.Single(n.Value));
+    }
+
+    [Fact]
+    public void What_is_not_in_the_way_does_not_move()
+    {
+        var board = new TestBoard(20, 20);
+        board.AddPad("A", 3, 10);
+        board.AddPad("A", 17, 10);
+        board.AddPad("B", 3, 3);
+        board.AddPad("B", 17, 3);
+        var track = board.CreateTrack(P(3, 3), P(17, 3), Mm(0.2), 1, "B");
+
+        var result = RouteAndCheck(board, new RoutingOptions { MayMove = _ => true });
+
+        Assert.Empty(result.Removed);
+        Assert.Contains(track, board.TrackList);
+        Assert.All(result.Tracks, t => Assert.Equal("A", t.NetName));
+    }
+
     [Fact]
     public void The_same_board_routes_the_same_way()
     {

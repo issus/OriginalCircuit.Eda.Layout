@@ -143,8 +143,22 @@ public sealed class BoardRules
     private int SignatureOf(CopperShape s) => s.Rules >= 0 ? s.Rules
         : s.Rules = SignatureOf(new Subject(s.Kind, s.Net, s.Layer, s.Component, s.Zone, _padsMatter && s.Source is IPcbPad p ? $"{s.Component?.Designator}-{p.Designator}" : null));
 
-    // The distance to keep between two shapes on different nets, in raw units.
+    private readonly Dictionary<(string, int), double> _pairLeast = new();
+
+    // The distance to keep between two shapes on different nets, in raw units. The tracks and vias of a pair keep to the pair's
+    // own gap where that is less.
     internal double Clearance(CopperShape a, CopperShape b)
+    {
+        var gap = Between(a, b);
+        if (_pairOfNet.Count == 0 || a.Net is null || b.Net is null || !Runs(a) || !Runs(b) || !_pairOfNet.TryGetValue(a.Net, out var pair)
+            || !string.Equals(pair, _pairOfNet.GetValueOrDefault(b.Net), StringComparison.OrdinalIgnoreCase)) return gap;
+        if (!_pairLeast.TryGetValue((pair, a.Layer), out var least))
+            _pairLeast[(pair, a.Layer)] = least = PairGap(a.Net, a.Layer)?.Gap.Min.ToRaw() ?? double.MaxValue;
+        return Math.Min(gap, least);
+        static bool Runs(CopperShape s) => s.Kind is PcbScopeTest.Track or PcbScopeTest.Arc or PcbScopeTest.Via;
+    }
+
+    private double Between(CopperShape a, CopperShape b)
     {
         int x = SignatureOf(a), y = SignatureOf(b);
         if (x > y) (x, y) = (y, x);
@@ -192,11 +206,15 @@ public sealed class BoardRules
     /// <returns>The gap, the tracks' width when the rule gives one, and how far the two may run apart.</returns>
     public (PcbValueRange Gap, PcbValueRange? Width, Coord? MaxUncoupledLength)? PairGap(string net, int layer)
     {
-        if (First<PcbRuleConstraint.PairGap>(new Subject(PcbScopeTest.Track, net, layer)) is not { } rule) return null;
+        // The rule's scope may take in every net; it is about pairs all the same.
+        if (!_pairOfNet.ContainsKey(net) || First<PcbRuleConstraint.PairGap>(new Subject(PcbScopeTest.Track, net, layer)) is not { } rule) return null;
         PcbValueRange? width = rule.WidthByLayer.TryGetValue(layer, out var w) ? Whole(w) : null;
         if (rule.ByLayer.TryGetValue(layer, out var gap)) return (Whole(gap), width, rule.MaxUncoupledLength);
         return rule.Impedance is not null && rule.ByLayer.Count > 0 ? null : (Whole(rule.Gap), width, rule.MaxUncoupledLength);
     }
+
+    // Whether a pair rule covers a net on a layer, whatever it says.
+    internal bool HasPairRule(string net, int layer) => _pairOfNet.ContainsKey(net) && First<PcbRuleConstraint.PairGap>(new Subject(PcbScopeTest.Track, net, layer)) is not null;
 
     /// <summary>The size of a net's vias; null when no rule says.</summary>
     /// <param name="net">The net.</param>
