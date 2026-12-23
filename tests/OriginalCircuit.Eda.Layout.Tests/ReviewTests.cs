@@ -92,7 +92,7 @@ public class ReviewTests
         var board = Grounded(Board(), 2, 3);
         Across(board, 0, 4);
         Across(board, 1, 4);
-        Assert.Empty(RoutingReview.Of(board, Wide).Remarks);
+        Assert.All(RoutingReview.Of(board, Wide).Remarks, r => Assert.Equal(RoutingFlaw.NoReturnVia, r.Kind));      // there is none on this board
 
         foreach (var x in new[] { 15, 25 }) board.CreateVia(P(x, 13), Mm(0.5), Mm(0.25), 1, 4, "A0");
         Assert.Equal((RoutingFlaw.NeedlessVias, "A0", 2.0), RoutingReview.Of(board, Wide).Remarks.Where(r => r.Kind == RoutingFlaw.NeedlessVias).Select(r => (r.Kind, r.Subject, r.Amount)).Single());
@@ -175,7 +175,7 @@ public class ReviewTests
         Assert.Empty(RoutingReview.Of(board, Wide).Remarks);
         board.Rules.Insert(0, new PcbDesignRule("50R", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.2))) { Impedance = 50 }, new PcbRuleScope.Or(new PcbRuleScope.Test(PcbScopeTest.Net, "A2"), new PcbRuleScope.Test(PcbScopeTest.Net, "A3"))));
 
-        var spread = Assert.Single(RoutingReview.Of(board, Wide).Remarks);
+        var spread = Assert.Single(RoutingReview.Of(board, Wide).Remarks, r => r.Kind != RoutingFlaw.NoReturnVia);
 
         Assert.Equal((RoutingFlaw.SpreadGroup, "U1 to U2", 3.0), (spread.Kind, spread.Subject, spread.Amount));
     }

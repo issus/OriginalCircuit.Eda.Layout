@@ -33,6 +33,9 @@ public sealed record RefusedVia(CoordPoint Location, string Reason);
 /// <param name="Refused">The places that would not do.</param>
 public sealed record StitchResult(IReadOnlyList<RoutedVia> Vias, IReadOnlyList<RefusedVia> Refused)
 {
+    /// <summary>For return vias: the signals' vias that had no ground via near, whether one could be placed or not.</summary>
+    public IReadOnlyList<(string NetName, CoordPoint Location)> Beside { get; init; } = [];
+
     /// <summary>Puts the vias on the board. Zones are to be poured again after it.</summary>
     /// <param name="board">The board.</param>
     /// <returns>The vias added.</returns>
@@ -168,6 +171,7 @@ public sealed partial class ViaStitcher
         var reach = (within ?? Coord.FromMm(1.5)).ToRaw();
         var added = new List<RoutedVia>();
         var refused = new List<RefusedVia>();
+        var lone = new List<(string, CoordPoint)>();
         var asked = (nets ?? _board.ByNet.Select(g => g.Key).Where(_board.Rules.IsFast)).Order(StringComparer.OrdinalIgnoreCase);
         foreach (var net in asked)
             foreach (var via in _board.ByNet[net].Select(s => s.Source).OfType<IPcbVia>().Distinct().ToList())
@@ -183,12 +187,14 @@ public sealed partial class ViaStitcher
                 var ground = grounds[0].Where(g => grounds.All(o => o.Contains(g))).Order(StringComparer.OrdinalIgnoreCase).FirstOrDefault();
                 if (ground is null)
                 {
+                    lone.Add((net, via.Location));
                     refused.Add(new RefusedVia(via.Location, $"{net} goes from beside {string.Join(" and ", beside[0].Select(r => r.Net).Distinct())} to beside {string.Join(" and ", beside[^1].Select(r => r.Net).Distinct())}: that takes a capacitor between them, not a via."));
                     continue;
                 }
                 if (_board.Holes.Any(h => h.IsPlated && Same(h.NetName, ground) && NetGraph.Length((Pt.Of(h.Start) + Pt.Of(h.End)) * 0.5, at) <= reach + 1)
                     || added.Any(v => Same(v.NetName, ground) && NetGraph.Length(Pt.Of(v.Location), at) <= reach + 1)) continue;
 
+                lone.Add((net, via.Location));
                 var (diameter, hole) = SizeOf(ground, options);
                 var step = 0.1 * LayoutBoard.Millimetre;
                 Pt? found = null;
@@ -203,7 +209,7 @@ public sealed partial class ViaStitcher
                 if (found is { } place) added.Add(Place(place, diameter, hole, ground));
                 else refused.Add(new RefusedVia(via.Location, $"There is no room for a {ground} via beside this one of {net}. The last place tried: {reason}"));
             }
-        return new StitchResult(added, refused);
+        return new StitchResult(added, refused) { Beside = lone };
     }
 
     // The supply copper on the layers next to one, round a place.

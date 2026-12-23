@@ -63,6 +63,8 @@ public class PowerTests
             b.CreateVia(P(15, y), Mm(0.5), Mm(0.25), 1, 4, net);
             b.CreateTrack(P(15, y), P(30, y), Mm(0.15), 4, net);
         }
+        var before = Assert.Single(RoutingReview.Of(b).Remarks, r => r.Kind == RoutingFlaw.NoReturnVia);
+        Assert.Contains("at 15.0,20", before.Message);
         var result = new ViaStitcher(b).ReturnVias();
         // One does for both nets of the pair; the net without an impedance is left alone.
         var via = Assert.Single(result.Vias);
@@ -70,6 +72,46 @@ public class PowerTests
         Assert.InRange(Math.Sqrt(Math.Pow(via.Location.X.ToMm() - 15, 2) + Math.Pow(via.Location.Y.ToMm() - 20.8, 2)), 0.5, 1.5);
         result.Apply(b);
         Assert.Empty(new ViaStitcher(b).ReturnVias().Vias);
+        Assert.DoesNotContain(RoutingReview.Of(b).Remarks, r => r.Kind == RoutingFlaw.NoReturnVia);
+    }
+
+    [Fact]
+    public void Finishing_adds_return_vias_and_matches_lengths_out_of_the_supplies_areas()
+    {
+        var b = new TestBoard(60, 40, 4);
+        b.AddZone("GND", 2, Box(1, 1, 59, 39));
+        b.AddZone("GND", 3, Box(1, 1, 59, 39));
+        for (var i = 0; i < 3; i++) b.AddPad("GND", 55, 5 + i * 3, 1, 1, All, 0.5);
+        // A supply's area above the shorter net: its meanders have to go below.
+        for (var i = 0; i < 4; i++) b.AddPad("+3V3", 10 + i * 10, 26, 1, 1);
+        b.AddZone("+3V3", 1, Box(4, 20.5, 50, 30));
+        foreach (var (net, y, x) in new[] { ("A0", 20.0, 40.0), ("A1", 10.0, 46.0) })
+        {
+            b.AddPad(net, 5, y, 0.4, 0.4);
+            b.AddPad(net, x, y, 0.4, 0.4);
+            b.CreateTrack(P(5, y), P(x, y), Mm(0.15), 1, net);
+        }
+        b.PairList.Add(new Pair("D", "D_P", "D_N"));
+        foreach (var (net, y) in new[] { ("D_P", 35.0), ("D_N", 35.8) })
+        {
+            b.AddPad(net, 5, y, 0.4, 0.4);
+            b.AddPad(net, 30, y, 0.4, 0.4, 4);
+            b.CreateTrack(P(5, y), P(15, y), Mm(0.15), 1, net);
+            b.CreateVia(P(15, y), Mm(0.5), Mm(0.25), 1, 4, net);
+            b.CreateTrack(P(15, y), P(30, y), Mm(0.15), 4, net);
+        }
+        b.ClassList.Add(new PcbClass(PcbClassKind.Net, "BUS", ["A0", "A1"]));
+        b.Rules.Add(new PcbDesignRule("Match", new PcbRuleConstraint.MatchedLength(Mm(0.1)), new PcbRuleScope.Test(PcbScopeTest.NetClass, "BUS")));
+        var pours = 0;
+
+        var result = RoutingFinish.Run(b, () => pours++);
+
+        Assert.Equal(2, pours);
+        Assert.Single(result.ReturnVias);
+        Assert.All(result.Lengths, l => Assert.Null(l.Reason));
+        Assert.Empty(new BoardLengths(b).Check());
+        Assert.All(b.TrackList.Where(t => t.NetName == "A0"), t => Assert.True(Math.Max(t.Start.Y.ToMm(), t.End.Y.ToMm()) < 20.5));
+        Assert.DoesNotContain(ClearanceCheck.Run(b), v => v.First is IPcbTrack or IPcbVia && v.Second is IPcbTrack or IPcbVia or IPcbPad);     // the zones are not poured here
     }
 
     private static TestBoard Supply(out Part from, out Part to)

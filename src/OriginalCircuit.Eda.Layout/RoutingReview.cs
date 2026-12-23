@@ -17,6 +17,9 @@ public enum RoutingFlaw
     /// <summary>A fast net runs where no supply's or ground's copper lies on a layer next to it, so that its current has to return some other way.</summary>
     NoReference,
 
+    /// <summary>A fast net changes to a layer that has another reference beside it, with no ground via near for its current to change by as well.</summary>
+    NoReturnVia,
+
     /// <summary>Fast signals between the same parts are spread over more layers than two.</summary>
     SpreadGroup,
 
@@ -36,7 +39,7 @@ public sealed record RoutingRemark(RoutingFlaw Kind, string Subject, double Amou
 
 /// <summary>
 /// Looks at a routed board as a person would who asks not whether it is joined, but whether it will work: pairs that parted, fast nets
-/// with needless vias or nothing to return by, buses all over the place, supplies that are cut up, and wide copper that ends in a thin track. None of this breaks a rule.
+/// with needless vias, nothing to return by or no way for it to change layers, buses all over the place, supplies that are cut up, and wide copper that ends in a thin track. None of this breaks a rule.
 /// The zones have to be poured.
 /// </summary>
 public sealed class RoutingReview
@@ -57,6 +60,7 @@ public sealed class RoutingReview
         Pairs(board, options);
         Vias();
         References(options);
+        Returns(board);
         Groups(board, options);
         Supplies(options);
         Bottlenecks();
@@ -121,6 +125,13 @@ public sealed class RoutingReview
         var most = Math.Max(pads.Count - 1, 1) + (pads.Count == 0 || _board.Signal.Any(l => pads.All(p => p.Contains(l))) ? 1 : 0);
         return (n.Net, (double)(n.Vias - most), $"{n.Net} has {n.Vias} vias over {F(n.Length.ToMm())} mm, on {Layers(LayersOf(n))}");
     }).Where(v => v.Item2 > 0));
+
+    private void Returns(IPcbDocument board)
+    {
+        var result = new ViaStitcher(board).ReturnVias();
+        Add(RoutingFlaw.NoReturnVia, result.Beside.GroupBy(r => r.NetName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (g.Key, (double)g.Count(), $"{g.Key} changes to a layer with another reference, with no ground via near, at {string.Join(" and ", g.Take(4).Select(r => $"{r.Location.X.ToMm().ToString("0.0", Plain)},{r.Location.Y.ToMm().ToString("0.0", Plain)}"))}")));
+    }
 
     // Where one of a net's tracks is, every so often.
     private IEnumerable<(Pt At, double Length)> Along(CopperShape s)

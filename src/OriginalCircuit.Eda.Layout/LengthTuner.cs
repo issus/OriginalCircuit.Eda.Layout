@@ -111,6 +111,9 @@ public sealed class LengthTuner
     private readonly List<(double MinX, double MinY, double MaxX, double MaxY)> _parts;
     private const int ManyPads = 8;
 
+    // The supplies' areas, by layer: a meander there would cut them up.
+    private readonly ILookup<int, CopperArea> _supplies;
+
     // What a corner takes off the two legs that meet in it, for each unit its cut is long.
     private readonly double _saved;
 
@@ -127,6 +130,8 @@ public sealed class LengthTuner
         _parts = _board.Shapes.Where(s => s is { Component: not null, Source: IPcbPad }).GroupBy(s => s.Component!, ReferenceEqualityComparer.Instance)
             .Where(g => g.Select(s => s.Source).Distinct(ReferenceEqualityComparer.Instance).Count() >= ManyPads)
             .Select(g => (g.Min(s => s.MinX), g.Min(s => s.MinY), g.Max(s => s.MaxX), g.Max(s => s.MaxY))).ToList();
+        _supplies = board.Zones.Where(z => z.NetName is { } n && _rules.RoleOf(n) == NetRole.Power && z.Outline.Count >= 3)
+            .SelectMany(z => z.Layers.Select(l => (Layer: l, Area: new CopperArea(LayoutBoard.Flatten(z.Outline))))).ToLookup(z => z.Layer, z => z.Area);
         foreach (var p in board.DifferentialPairs) _pairOf[p.PositiveNetName] = _pairOf[p.NegativeNetName] = p;
         _saved = _options.Corners == MeanderCorners.Rounded ? 2 - Math.PI / 2 : 2 - Math.Sqrt(2);
     }
@@ -433,6 +438,7 @@ public sealed class LengthTuner
                 Lines = [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[0] - u * size, c[0] + up), (c[3] + up, c[3] + u * size)],
             }.Measure();
             if (_parts.Any(p => shape.MaxX > p.MinX && shape.MinX < p.MaxX && shape.MaxY > p.MinY && shape.MinY < p.MaxY)) return false;
+            if (_supplies[layer].Any(a => shape.Lines.Any(l => Enumerable.Range(0, 5).Any(k => a.Contains(Pt.Lerp(l.Item1, l.Item2, k / 4.0)))))) return false;
             var under = new CopperShape { Source = own, Kind = PcbScopeTest.Track, Layer = layer, Net = s.Piece.Net, Lines = [(c[0], c[3])], Radius = s.Piece.Width / 2 }.Measure();
             foreach (var o in _board.Index.Near(shape, Math.Max(gap, _rules.LargestClearance)).ToList())
             {
