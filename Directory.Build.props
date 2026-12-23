@@ -17,4 +17,7 @@
     <EdaAbstractionsProject Condition="Exists('$(AltiumProject)')">$(MSBuildThisFileDirectory)../AltiumSharp/shared/OriginalCircuit.Eda.Abstractions/src/OriginalCircuit.Eda.Abstractions/OriginalCircuit.Eda.Abstractions.csproj</EdaAbstractionsProject>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
+  <PropertyGroup>
+    <EdaRasterProject Condition="'$(EdaRasterProject)' == ''">$([System.IO.Path]::GetDirectoryName('$(AltiumProject)'))/../../shared/OriginalCircuit.Eda.Rendering/src/OriginalCircuit.Eda.Rendering.Raster/OriginalCircuit.Eda.Rendering.Raster.csproj</EdaRasterProject>
+  </PropertyGroup>
 </Project>

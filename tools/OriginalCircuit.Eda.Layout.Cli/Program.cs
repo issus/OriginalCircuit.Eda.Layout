@@ -19,6 +19,7 @@ const string Usage = """
       eda-layout plan <board>                                Where its nets would run, and where there is no room
       eda-layout intent <project>                            What the schematics tell of how parts belong together
       eda-layout show <board> --net|--part|--area|--at <x>   What is there: nets, parts, or copper in [x1,y1,x2,y2] or round x,y
+      eda-layout draw <board> --out <folder or .png>         Pictures of it, zones and all, to see whether it looks right
       eda-layout channels <board>                            The parts of the design that are there several times
       eda-layout ops                                         The edits there are, and their fields
 
@@ -28,7 +29,12 @@ const string Usage = """
       --each <n>        How many of anything to list (12)
       --currents <l>    Currents to check the copper for, in amperes: 5V=3,12V=1.5
       --anyway          (apply) Save although something is worse
-      --force           (apply) Write over a file that is there
+      --force           (apply, draw) Write over a file that is there
+      --layers <l>      (draw) Only these, such as top,L3; a folder gets a picture of each, a .png all of them in one
+      --area <a>        (draw) Only this part of the board, x1,y1,x2,y2
+      --net <n>         (draw) These nets bright and the others dim, such as USB_*,VBUS
+      --problems        (draw) Mark what check finds
+      --scale <s>       (draw) Pixels to a millimetre
 
     <edits.json> may be - for standard input. Places are in millimetres from the board's origin.
     It ends with 0 when all is well, 1 when a board has errors, is worse or an edit could not be done, and 2 when it was called wrongly.
@@ -48,6 +54,7 @@ try
         "plan" => await Plan(a),
         "intent" => await Intent(a),
         "show" => await Show(a),
+        "draw" => await Pictures.Draw(a),
         "channels" => await Channels(a),
         "ops" => Operations(a),
         "" or "help" => Say(Usage, 0),
@@ -214,7 +221,7 @@ namespace OriginalCircuit.Eda.Layout.Cli
 
     internal sealed class Arguments
     {
-        private static readonly string[] Switches = ["json", "anyway", "force", "afresh"];
+        private static readonly string[] Switches = ["json", "anyway", "force", "afresh", "problems"];
         private readonly Dictionary<string, string> _options = [];
 
         public Arguments(string[] args)

@@ -12,6 +12,7 @@ format library that implements it (AltiumSharp does) gets everything here.
 eda-layout check Board.PcbDoc                                   what is wrong with it
 eda-layout try Board.PcbDoc edits.json                          what a list of edits would do
 eda-layout apply Board.PcbDoc edits.json --out Board-2.PcbDoc   does it, and saves the board if nothing is worse
+eda-layout draw Board-2.PcbDoc --out pictures                   draws it, layer by layer
 ```
 
 [Checking and editing a board from the command line](guides/agents/editing-boards.md) tells how, for people and for agents. The tool
@@ -307,7 +308,8 @@ await new RasterRenderer().RenderAsync(view.Draw, "area.png", new RenderOptions 
 
 AltiumSharp is expected beside this repository, with its submodules: the command-line tool uses it, and all is built on the copy of
 Abstractions within it. The library alone needs only the Abstractions repository beside it. To use either from elsewhere, set
-`AltiumProject` and `EdaAbstractionsProject` in a `Directory.Build.local.props`; both must come to the same copy of Abstractions.
+`AltiumProject` and `EdaAbstractionsProject` in a `Directory.Build.local.props`; both must come to the same copy of Abstractions. The
+tool's pictures are drawn by Eda.Rendering, which it takes from within AltiumSharp unless `EdaRasterProject` names another.
 
 ```
 dotnet test OriginalCircuit.Eda.Layout.sln

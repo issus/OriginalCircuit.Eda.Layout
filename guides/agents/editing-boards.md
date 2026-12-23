@@ -12,6 +12,7 @@ eda-layout try Board.PcbDoc edits.json                          # what the edits
 eda-layout apply Board.PcbDoc edits.json --out Board-2.PcbDoc   # does them, and saves if nothing is worse
 eda-layout check Board-2.PcbDoc --against Board.PcbDoc          # what differs between two boards
 eda-layout review Board-2.PcbDoc                                # how well it is routed, beyond the rules
+eda-layout draw Board-2.PcbDoc --out pictures                   # what it looks like: all of it, and each layer with its zones
 eda-layout plan Board.PcbDoc --afresh                           # where nets would run, and where there is no room
 eda-layout intent Board.PrjPcb                                  # what the schematics tell of how parts belong together
 ```
@@ -25,7 +26,7 @@ wrongly. `--json` gives the result as JSON. `--each 50` lists up to 50 of anythi
 2. `show` the nets and parts you are going to touch, for their places.
 3. Write a short list of edits, `try` it, read the notes, change the list. Ten edits you understand are better than a hundred.
 4. `apply` it to a new file. Go on from that one.
-5. At the end `check --against` the first file, and let the program the board belongs to run its own design rule check. What
+5. At the end `check --against` the first file, look at its pictures (`draw`), and let the program the board belongs to run its own design rule check. What
    `eda-layout` does not look at is listed under "Not checked".
 
 ## A list of edits
@@ -85,6 +86,7 @@ To lay a board out from its schematics, give the project, and let each step find
 ```
 eda-layout apply Board.PcbDoc whole.json --project Board.PrjPcb --out Board-2.PcbDoc
 eda-layout review Board-2.PcbDoc
+eda-layout draw Board-2.PcbDoc --out pictures
 ```
 
 - **`place`** comes before routing. The schematics tell which capacitor is for which pin, and what makes up a converter; the small parts
@@ -98,11 +100,20 @@ eda-layout review Board-2.PcbDoc
 - A board that is routed already is taken up first: put `{ "do": "unroute" }` before `place`, and `"replace": true` in `power`. To
   change a part of it only, do not: name the nets in `route` with `"replace": true`.
 
-"All is joined" does not say that it is good. Read all of the report, run `review`, and look at pictures of the board with its zones poured,
-beside those of the board you began with. The tool does not know voltages: a net of the mains, or any other that has to stay well away from
-the rest, needs a clearance rule of its own (`addRule`) before it is routed. Look for supplies on thin tracks, ground cut by what crosses it, fast nets with no way for
-their current to return, and detours. What the tool knows nothing of: how warm it gets, impedances other than by the board's profiles,
-and whether an antenna, a filter or a coupler still does what it was drawn for.
+"All is joined" does not say that it is good. Read all of the report, run `review`, and look at the pictures of every layer, beside those of
+the board you began with. Look for supplies on thin tracks, ground cut by what crosses it, fast nets with no way for their current to return,
+islands of copper that do nothing, and detours. Then look closer where it matters:
+
+```
+eda-layout draw Board-2.PcbDoc --out usb.png --area 8,6,26,20 --net "USB_*" --problems
+```
+
+`--area` is in the same millimetres as an edit's places, and the picture has them along its edges. `--net` dims all other nets, `--problems`
+marks what `check` finds.
+
+The tool does not know voltages: a net of the mains, or any other that has to stay well away from the rest, needs a clearance rule of its
+own (`addRule`) before it is routed. Nor does it know impedances other than by the board's profiles, or whether an antenna, a filter or a
+coupler still does what it was drawn for.
 
 `review` tells of pairs that part, vias that could be spared, fast tracks without copper beneath, layer changes without a ground via,
 groups spread over many layers, supply areas cut by tracks, and places where a supply is much narrower than elsewhere.

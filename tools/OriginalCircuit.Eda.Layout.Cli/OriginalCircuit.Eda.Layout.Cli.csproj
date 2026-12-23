@@ -14,6 +14,9 @@
     <ProjectReference Include="$(EdaAbstractionsProject)" />
     <!-- The formats it opens. AltiumSharp has to be built on the same copy of Eda.Abstractions as Layout is. -->
     <ProjectReference Include="$(AltiumProject)" />
+    <!-- For pictures. It comes with AltiumSharp, on that same copy of Eda.Abstractions. -->
+    <ProjectReference Include="$(EdaRasterProject)" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
   </ItemGroup>
 
 </Project>
