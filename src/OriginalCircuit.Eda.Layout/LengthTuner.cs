@@ -17,10 +17,10 @@ public enum MeanderCorners
 /// <summary>How to lengthen tracks. Clearances and pair gaps come from the board's design rules.</summary>
 public sealed record TuningOptions
 {
-    /// <summary>How far a meander may reach from its track.</summary>
-    public Coord MaxAmplitude { get; init; } = Coord.FromMm(1.5);
+    /// <summary>How far a meander may reach from its track. A few long legs make fewer corners than many short ones.</summary>
+    public Coord MaxAmplitude { get; init; } = Coord.FromMm(4);
 
-    /// <summary>The gap between the legs of a meander, and from it to other tracks of its own net; null for three times the track's width.</summary>
+    /// <summary>The gap between the legs of a meander, and from it to other tracks of its own net; null for three times the track's width, and for a pair at least one and a half times what its two tracks take up.</summary>
     public Coord? Gap { get; init; }
 
     /// <summary>
@@ -107,6 +107,10 @@ public sealed class LengthTuner
     private readonly Dictionary<string, IPcbDifferentialPair> _pairOf = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TunedLength> _done = new(StringComparer.OrdinalIgnoreCase);
 
+    // Where the pads of the larger parts are: the room between them is for getting at them.
+    private readonly List<(double MinX, double MinY, double MaxX, double MaxY)> _parts;
+    private const int ManyPads = 8;
+
     // What a corner takes off the two legs that meet in it, for each unit its cut is long.
     private readonly double _saved;
 
@@ -120,6 +124,9 @@ public sealed class LengthTuner
         _rules = new BoardRules(board);
         _board = new LayoutBoard(board, _rules);
         _lengths = new BoardLengths(board);
+        _parts = _board.Shapes.Where(s => s is { Component: not null, Source: IPcbPad }).GroupBy(s => s.Component!, ReferenceEqualityComparer.Instance)
+            .Where(g => g.Select(s => s.Source).Distinct(ReferenceEqualityComparer.Instance).Count() >= ManyPads)
+            .Select(g => (g.Min(s => s.MinX), g.Min(s => s.MinY), g.Max(s => s.MaxX), g.Max(s => s.MaxY))).ToList();
         foreach (var p in board.DifferentialPairs) _pairOf[p.PositiveNetName] = _pairOf[p.NegativeNetName] = p;
         _saved = _options.Corners == MeanderCorners.Rounded ? 2 - Math.PI / 2 : 2 - Math.Sqrt(2);
     }
@@ -231,7 +238,9 @@ public sealed class LengthTuner
                 if (reason is null)
                 {
                     LengthenPair(pair, aim - Math.Max(Now(name, byDelay), Now(other, byDelay)), byDelay);
-                    foreach (var n in new[] { name, other }) Tell(n, target, tolerance, byDelay, Lengthen(n, aim - Now(n, byDelay), byDelay));
+                    // One by itself no further than the other: they are better short together than right apart.
+                    var both = Math.Min(aim, Math.Max(Now(name, byDelay), Now(other, byDelay)));
+                    foreach (var n in new[] { name, other }) Tell(n, target, tolerance, byDelay, Lengthen(n, both - Now(n, byDelay), byDelay) ?? "There is no room beside the pair for all it is short of.");
                 }
                 else foreach (var n in new[] { name, other }) Tell(n, target, tolerance, byDelay, reason);
                 continue;
@@ -260,7 +269,7 @@ public sealed class LengthTuner
     // How much longer a net may get by its own length rule, in millimetres.
     private double RoomToGrow(string net) =>
         _rules.RuleFor<PcbRuleConstraint.Length>(new(PcbScopeTest.Track, net, 0))?.Constraint is PcbRuleConstraint.Length { Max: var most } && most > Coord.Zero
-            ? Math.Max(0, most.ToMm() - Now(net, false)) : double.MaxValue;
+            ? Math.Max(0, most.ToMm() - Now(net, false) - 0.0001) : double.MaxValue;
 
     // Lengthens one net by itself. Returns why it is still short; null when it is not.
     private string? Lengthen(string net, double need, bool byDelay)
@@ -350,7 +359,7 @@ public sealed class LengthTuner
 
         // Leg to leg, along the centre line. The two tracks of a pair go round a corner on circles or cuts of their own, and the
         // inner one needs some corner left.
-        var gap = _options.Gap?.ToRaw() ?? 3 * width;
+        var gap = _options.Gap?.ToRaw() ?? Math.Max(3 * width, half > 0 ? 1.5 * (2 * half + width) : 0);
         var pitch = gap + 2 * half + width;
         var leastCut = half <= 0 ? 0 : half * (_options.Corners == MeanderCorners.Rounded ? 1 : _saved) + width / 2;
         var mostCut = _options.Corners == MeanderCorners.Rounded ? pitch / 2 : (pitch - 2 * (1 - _saved) * half) / 2;
@@ -415,7 +424,15 @@ public sealed class LengthTuner
         bool IsFree(Strand s, double t, int way, double height)
         {
             var c = Corners(s, t, way, height).Select(p => At(p.Along, p.Across)).ToArray();
-            var shape = new CopperShape { Source = own, Kind = PcbScopeTest.Track, Layer = layer, Net = s.Piece.Net, Lines = [(c[0], c[1]), (c[1], c[2]), (c[2], c[3])], Radius = s.Piece.Width / 2 }.Measure();
+            // The corners where it leaves the track and comes back to it are cut on the outside.
+            var size = Math.Min(cut, height / 2) + Math.Abs(s.Offset);
+            var up = left * (way * size);
+            var shape = new CopperShape
+            {
+                Source = own, Kind = PcbScopeTest.Track, Layer = layer, Net = s.Piece.Net, Radius = s.Piece.Width / 2,
+                Lines = [(c[0], c[1]), (c[1], c[2]), (c[2], c[3]), (c[0] - u * size, c[0] + up), (c[3] + up, c[3] + u * size)],
+            }.Measure();
+            if (_parts.Any(p => shape.MaxX > p.MinX && shape.MinX < p.MaxX && shape.MaxY > p.MinY && shape.MinY < p.MaxY)) return false;
             var under = new CopperShape { Source = own, Kind = PcbScopeTest.Track, Layer = layer, Net = s.Piece.Net, Lines = [(c[0], c[3])], Radius = s.Piece.Width / 2 }.Measure();
             foreach (var o in _board.Index.Near(shape, Math.Max(gap, _rules.LargestClearance)).ToList())
             {
@@ -428,6 +445,9 @@ public sealed class LengthTuner
                 }
                 var same = !o.IsBareHole && string.Equals(o.Net, s.Piece.Net, StringComparison.OrdinalIgnoreCase);
                 var required = same ? gap : _rules.Clearance(shape, o);
+                // The other of a pair may be no nearer than the pair is to be.
+                if (o.Net is { } next && _pairOf.TryGetValue(s.Piece.Net, out var pair) && string.Equals(next, Other(pair, s.Piece.Net), StringComparison.OrdinalIgnoreCase))
+                    required = Math.Max(required, _rules.PairGap(s.Piece.Net, layer)?.Gap.Min.ToRaw() ?? 0);
                 if (CopperShape.Gap(shape, o, required).Gap + o.Slack + 2 < required) return false;
                 if (same && CopperShape.Gap(under, o, 1).Gap <= 0) return false;      // something joins the track here
             }

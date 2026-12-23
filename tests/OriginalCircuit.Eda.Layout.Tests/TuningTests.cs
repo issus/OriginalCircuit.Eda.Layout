@@ -102,6 +102,46 @@ public class TuningTests
     }
 
     [Fact]
+    public void The_corners_of_a_meander_keep_clear_of_a_pad_beside_the_track()
+    {
+        // Room for one meander only, right up to a pad whose corner is where the track would leave for it.
+        for (var x = 8.0; x < 12; x += 0.1)
+        {
+            var b = new TestBoard(60, 40);
+            Wire(b, "LONG", 5, 35, 26, 35);
+            Wire(b, "SHORT", 5, 20, 25, 20);
+            b.AddPad("G1", x, 20.75, 2, 1);
+            b.AddPad("G2", x, 19.25, 2, 1);
+            var result = new LengthTuner(b).MatchLengths(["LONG", "SHORT"], Mm(0.05));
+            Assert.All(result.Lengths, l => Assert.Null(l.Reason));
+            Applied(b, result);
+        }
+    }
+
+    [Fact]
+    public void One_net_of_a_pair_does_not_go_on_alone_when_there_is_no_room_for_both()
+    {
+        var b = new TestBoard(60, 40);
+        b.Rules.Insert(0, new PcbDesignRule("Pair", new PcbRuleConstraint.PairGap(new PcbValueRange(Mm(0.15), Mm(0.15), Mm(0.15))), new PcbRuleScope.All()));
+        Wire(b, "LONG", 5, 35, 55, 35);
+        b.PairList.Add(new Pair("D", "D_P", "D_N"));
+        foreach (var (net, y) in new[] { ("D_P", 10.0), ("D_N", 10.25) })
+        {
+            b.AddPad(net, 5, y, 0.1, 0.1);
+            b.AddPad(net, 40, y, 0.1, 0.1);
+            b.CreateTrack(P(5, y), P(40, y), Mm(0.1), 1, net);
+        }
+        // Enough room beside each for a small meander, but not for that of a pair.
+        b.CreateTrack(P(4, 9.0), P(41, 9.0), Mm(0.2), 1, "S1");
+        b.CreateTrack(P(4, 11.25), P(41, 11.25), Mm(0.2), 1, "S2");
+        var result = new LengthTuner(b).MatchLengths(["LONG", "D_P", "D_N"], Mm(0.05));
+        var done = result.Lengths.ToDictionary(l => l.Name);
+        Assert.Equal(done["D_P"].After, done["D_N"].After, 2);
+        Assert.Contains("beside the pair", done["D_P"].Reason);
+        Applied(b, result);
+    }
+
+    [Fact]
     public void Rules_say_what_to_match_and_how_far_it_may_go()
     {
         var b = new TestBoard(80, 60);
