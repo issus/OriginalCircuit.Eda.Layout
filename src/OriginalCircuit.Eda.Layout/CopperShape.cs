@@ -12,6 +12,7 @@ internal readonly record struct Pt(double X, double Y)
     public static Pt operator +(Pt a, Pt b) => new(a.X + b.X, a.Y + b.Y);
     public static Pt operator -(Pt a, Pt b) => new(a.X - b.X, a.Y - b.Y);
     public static Pt operator *(Pt a, double k) => new(a.X * k, a.Y * k);
+    public static Pt Lerp(Pt a, Pt b, double t) => new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
     public Pt Rotate(double degrees)
     {
         if (degrees == 0) return this;
@@ -33,11 +34,15 @@ internal sealed class CopperArea
             for (int i = 0, j = ring.Length - 1; i < ring.Length; j = i++)
                 edges.Add((ring[j], ring[i]));
         Edges = edges.ToArray();
-        MaxX = Outer.Max(q => q.X);
+        (_minX, _minY, MaxX, _maxY) = (Outer.Min(q => q.X), Outer.Min(q => q.Y), Outer.Max(q => q.X), Outer.Max(q => q.Y));
         if (Edges.Length > 16) _index = new EdgeGrid(Edges);
     }
 
     private double MaxX { get; }
+    private readonly double _minX, _minY, _maxY;
+
+    // Whether a shape comes within reach of the box round this area.
+    public bool IsNear(CopperShape s, double reach) => s.MinX <= MaxX + reach && s.MaxX >= _minX - reach && s.MinY <= _maxY + reach && s.MaxY >= _minY - reach;
 
     public Pt[] Outer { get; }
     public Pt[][] Holes { get; }

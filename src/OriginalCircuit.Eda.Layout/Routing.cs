@@ -15,6 +15,15 @@ public sealed record RoutingOptions
     /// </summary>
     public IReadOnlyCollection<int>? Layers { get; init; }
 
+    /// <summary>
+    /// Whether to find the ways of all tracks first, as bands that can be pushed aside, and their exact places afterwards. This
+    /// packs tracks as closely as their rules allow. What cannot be joined so is routed on a grid, as everything is when false.
+    /// </summary>
+    public bool Bands { get; init; } = true;
+
+    /// <summary>Whether tracks may run at any angle, the shortest way, rather than straight or diagonally wherever there is room.</summary>
+    public bool AnyAngle { get; init; }
+
     /// <summary>The distance between the places a track can turn; null to choose it from the widths and gaps.</summary>
     public Coord? Grid { get; init; }
 

@@ -99,6 +99,11 @@ public sealed partial class Autorouter
         foreach (var layer in _nets.Values.SelectMany(n => n.Layers).Union(_layers)) _history[layer] = new float[((_gridWidth + 1) / 2) * ((_gridHeight + 1) / 2 + 1)];
         foreach (var o in _options.Fought)
         {
+            void Bump(int layer, Pt at, float weight)
+            {
+                this.Bump(layer, at, weight);
+                Wear(layer, at, weight);
+            }
             if (o is IPcbVia v) foreach (var layer in _history.Keys) Bump(layer, Pt.Of(v.Location), 1);
             if (o is not IPcbTrack t) continue;
             var (a, b) = (Pt.Of(t.Start), Pt.Of(t.End));
@@ -173,14 +178,19 @@ public sealed partial class Autorouter
         }
 
         PlanPairs(work);
+        var lifted = work.SelectMany(n => n.Routes).ToList();
+        if (_options.Bands)
+        {
+            foreach (var net in work.Where(n => ReferenceEquals(n.Pair?.P, n) || n.Pair is null && HasTolls(n)).OrderBy(n => n.Turn).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase)) JoinAll(net, 2);
+            RouteBands(work, clock, progress);
+        }
         // Pairs first, since they need the most room; then short nets, which have the fewest ways to go.
         List<NetPlan> Sorted(IEnumerable<NetPlan> nets) => nets.Select(n => n.Pair?.P ?? n).Distinct()
             .OrderBy(n => n.Pair is { } two ? Math.Min(two.P.Turn, two.N.Turn) : n.Turn).ThenBy(n => n.Pair is null).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
-        var lifted = work.SelectMany(n => n.Routes).ToList();
         var todo = Sorted(work.Where(n => Open(n).Count > 1));
         int pass = 0, conflicts = 0;
         var congestion = 2f;
-        while (todo.Count > 0)
+        while (todo.Count > 0 || pass == 0)
         {
             pass++;
             foreach (var net in todo)
@@ -652,11 +662,11 @@ public sealed partial class Autorouter
             var gap = _rules.EdgeClearance(shape.Net, shape.Layer, shape.Kind) ?? 0;
             if (!edge.Contains(shape.Lines[0].A)) return true;
             foreach (var area in _board.Cutouts.Prepend(edge))
-                if (area.GapToEdges(shape, gap).Gap < gap - 2) return true;
+                if (area.IsNear(shape, gap) && area.GapToEdges(shape, gap).Gap < gap - 2) return true;
             if (_board.Cutouts.Any(c => c.Contains(shape.Lines[0].A))) return true;
         }
         foreach (var (keepout, area) in _board.Keepouts)
-            if ((shape.Kind == PcbScopeTest.Via ? keepout.BlocksVias : keepout.BlocksTracks) && keepout.Layers.Contains(shape.Layer)
+            if ((shape.Kind == PcbScopeTest.Via ? keepout.BlocksVias : keepout.BlocksTracks) && area.IsNear(shape, 0) && keepout.Layers.Contains(shape.Layer)
                 && (area.Contains(shape.Lines[0].A) || area.GapToEdges(shape, 0).Gap < -2)) return true;
         return false;
     }

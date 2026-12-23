@@ -1,0 +1,39 @@
+namespace OriginalCircuit.Eda.Layout.Tests;
+
+public sealed class TautPathTests
+{
+    private static double Turn(Pt a, Pt b, Pt c) => (b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X);
+
+    [Fact]
+    public void A_way_goes_over_what_it_must_leave_on_its_right()
+    {
+        var way = TautPath.Find(new Pt(0, 0), new Pt(1000, 0), [new TautPath.Peg(new Pt(500, 200), 50, -1, new Pt(500, 1000), 0)]);
+        Assert.True(way.Count > 2, string.Join(" ", way));
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, new Pt(500, 200), new Pt(500, 200)).D > 49.9));
+        Assert.All(way.Zip(way.Skip(1), way.Skip(2)), s => Assert.True(Turn(s.First, s.Second, s.Third) < 0));
+    }
+
+    [Fact]
+    public void What_is_out_of_the_way_does_not_bend_it()
+        => Assert.Equal(2, TautPath.Find(new Pt(0, 0), new Pt(1000, 0), [new TautPath.Peg(new Pt(500, 200), 50, 1, null, 0), new TautPath.Peg(new Pt(700, -60), 50, -1, null, 1)]).Count);
+
+    [Fact]
+    public void A_way_winds_between_two()
+    {
+        var way = TautPath.Find(new Pt(0, 0), new Pt(1000, 0), [new TautPath.Peg(new Pt(300, 100), 50, -1, new Pt(300, 900), 0), new TautPath.Peg(new Pt(700, -100), 50, 1, new Pt(700, -900), 1)]);
+        Assert.True(way.Count >= 4, string.Join(" ", way));
+        Assert.Contains(way, p => p.Y > 140);
+        Assert.Contains(way, p => p.Y < -140);
+    }
+
+    [Fact]
+    public void A_way_may_go_all_round_something()
+    {
+        // Down past it, round below and back up on the other side.
+        Pt peg = new(0, 0);
+        TautPath.Peg At(double x, double y, int gate) => new(peg, 100, 1, new Pt(x, y), gate);
+        var way = TautPath.Find(new Pt(-100, 1000), new Pt(100, 1000), [At(-900, 0, 0), At(0, -900, 1), At(900, 0, 2)]);
+        Assert.Contains(way, p => p.Y < -99);
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, peg, peg).D > 99.9));
+    }
+}
