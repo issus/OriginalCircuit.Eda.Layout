@@ -66,4 +66,12 @@ public sealed class TautPathTests
         Assert.Contains(way, p => p.X > 400);
         Assert.All(way.Zip(way.Skip(1), way.Skip(2)), s => Assert.True(Turn(s.First, s.Second, s.Third) * side > 0, string.Join(" ", way)));
     }
+
+    [Fact]
+    public void Between_two_with_just_enough_room_it_goes_through_the_middle()
+    {
+        var way = TautPath.Find(new Pt(-5000, 3000), new Pt(5000, -3000),
+            [new(new Pt(0, 200), 200, 1, new Pt(0, -200), 0), new(new Pt(0, -200), 200, -1, new Pt(0, 200), 0)]);
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.All(new[] { new Pt(0, 200), new Pt(0, -200) }, p => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, p, p).D > 199, string.Join(" ", way))));
+    }
 }
