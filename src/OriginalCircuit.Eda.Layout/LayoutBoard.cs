@@ -98,6 +98,14 @@ internal sealed class LayoutBoard
             && (track.Lines.Any(l => k.Area.Contains(l.A) || k.Area.Contains(l.B)) || k.Area.GapToEdges(track, 0).Gap < -2));
     }
 
+    // How wide the widest copper is that was drawn for a net as an area, poured zones aside; 0 where there is none. It tells of a current
+    // that a track's rule does not.
+    public double WideCopper(string net) => ByNet[net].Where(s => s is { Component: null, Kind: PcbScopeTest.Fill or PcbScopeTest.Region, Source: not IPcbPad }).SelectMany(s => s.Areas)
+        .Select(a => 2 * ZoneCheck.Size(a) * Millimetre * Millimetre / a.Edges.Sum(e => Math.Sqrt((e.B.X - e.A.X) * (e.B.X - e.A.X) + (e.B.Y - e.A.Y) * (e.B.Y - e.A.Y)))).DefaultIfEmpty(0).Max();
+
+    // From where on copper counts as wide.
+    public const double Wide = 1.5 * Millimetre;
+
     public string LayerName(int id) => Copper.FirstOrDefault(l => l.Id == id)?.Name ?? $"layer {id}";
 
     // An object in words: "U3 pin 12", "a via of GND".

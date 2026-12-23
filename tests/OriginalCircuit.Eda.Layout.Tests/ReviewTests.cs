@@ -98,6 +98,49 @@ public class ReviewTests
         Assert.Equal((RoutingFlaw.NeedlessVias, "A0", 2.0), RoutingReview.Of(board, Wide).Remarks.Where(r => r.Kind == RoutingFlaw.NeedlessVias).Select(r => (r.Kind, r.Subject, r.Amount)).Single());
     }
 
+    // Two areas of copper 4 mm wide on one net, with 20 mm between them.
+    private static TestBoard Mains()
+    {
+        var board = new TestBoard(60, 20);
+        foreach (var x in new[] { 5.0, 45.0 })
+        {
+            board.Poured.Add(new PcbCopperShape(new object(), PcbScopeTest.Region, 1, "L") { Areas = [new PcbCopperArea([P(x, 8), P(x + 10, 8), P(x + 10, 12), P(x, 12)], [])] });
+            board.AddPad("L", x + 5, 10, 3, 3);
+        }
+        return board;
+    }
+
+    [Theory]
+    [InlineData(0.3, true)]
+    [InlineData(3, false)]
+    public void Wide_copper_joined_by_a_thin_track_is_a_bottleneck(double width, bool isThin)
+    {
+        var board = Mains();
+        Assert.Empty(RoutingReview.Of(board).Remarks);          // open is another matter
+        board.CreateTrack(P(14, 10), P(46, 10), Mm(width), 1, "L");
+
+        Assert.Equal(isThin ? [(RoutingFlaw.Bottleneck, "L", 32.0)] : [], RoutingReview.Of(board).Remarks.Select(r => (r.Kind, r.Subject, Math.Round(r.Amount, 3))));
+    }
+
+    [Fact]
+    public void Tracks_between_wide_copper_are_made_as_wide_as_there_is_room_for()
+    {
+        var board = Mains();
+        board.Rules.RemoveAll(r => r.Name == "Width");
+        board.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(2))), new PcbRuleScope.All()));
+        board.AddPad("A", 2, 2);
+        board.AddPad("A", 58, 2);
+
+        var result = new Autorouter(board).Route();
+        result.Apply(board);
+
+        Assert.True(result.IsComplete);
+        Assert.Equal([], ClearanceCheck.Run(board).Select(v => v.Description));
+        Assert.Contains(result.Tracks, t => t.NetName == "L" && t.Width == Mm(2));      // no wider than its rule lets it be
+        Assert.All(result.Tracks.Where(t => t.NetName == "A"), t => Assert.Equal(Mm(0.2), t.Width));
+        Assert.Empty(RoutingReview.Of(board).Remarks);
+    }
+
     [Fact]
     public void Signals_of_a_bus_all_over_the_layers_are_a_spread_group()
     {

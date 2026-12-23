@@ -149,6 +149,8 @@ public sealed partial class Autorouter
         }
         // Layers for supplies are for supplies, unless they are all there is.
         if (asked?.Layers is null && _options.Layers is null && !isSupply && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
+        // Wide copper drawn for a net asks for as much of its tracks as there is room for.
+        var asWide = _board.WideCopper(net) is >= LayoutBoard.Wide and var copper ? copper : isSupply ? _options.SupplyWidth.ToRaw() : 0;
         var via = _rules.ViaSize(net);
         var (diameter, hole) = (via?.Diameter.Preferred ?? _options.DefaultViaDiameter, via?.Hole.Preferred ?? _options.DefaultViaHole);
         if (_rules.AnnularRing(net) is { } ring && hole + ring * 2 > diameter)
@@ -160,7 +162,7 @@ public sealed partial class Autorouter
         return new NetPlan
         {
             Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Widths = layers.Select(l => l.Width).ToArray(), MinWidths = layers.Select(l => l.Min).ToArray(),
-            Wished = layers.Select(l => !isSupply || asked?.Width is not null ? l.Width : Math.Max(l.Width, Math.Min(_options.SupplyWidth.ToRaw(), _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity))).ToArray(),
+            Wished = layers.Select(l => asked?.Width is not null ? l.Width : Math.Max(l.Width, Math.Min(asWide, _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity))).ToArray(),
             ViaDiameter = diameter, ViaHole = hole, Turn = asked?.Order ?? 0, IsFast = _rules.IsFast(net),
         };
     }
@@ -1013,8 +1015,8 @@ public sealed partial class Autorouter
         }
     }
 
-    // Gives tracks laid at their least width the one they should have, wherever there is room: they stay narrow only between
-    // pads and the like.
+    // Gives tracks laid at their least width the one they should have, wherever there is room, or the half of it, and so on: they stay
+    // narrow only between pads and the like.
     private void Widen(NetPlan net)
     {
         if (net.Pair is not null) return;
@@ -1026,37 +1028,44 @@ public sealed partial class Autorouter
                 var slot = Array.IndexOf(net.Layers, run.Layer);
                 var wide = slot < 0 ? 0 : net.Wished?[slot] ?? net.Widths[slot];
                 if (run.Width >= wide - 1) { runs.Add(run); continue; }
-                var pieces = new List<(Pt A, Pt B, bool Wide)>();
-                foreach (var (a, b) in run.Points.Zip(run.Points.Skip(1))) Part(a, b);
-                // A wide bit too short to matter only makes the track ragged.
-                for (var i = 0; i < pieces.Count;)
+                var pieces = run.Points.Zip(run.Points.Skip(1)).Select(s => (A: s.First, B: s.Second, run.Width)).ToList();
+                for (var width = wide; width >= wide - 1 || width > 1.4 * run.Width; width /= 2)
                 {
-                    var j = i;
-                    double length = 0;
-                    for (; j < pieces.Count && pieces[j].Wide == pieces[i].Wide; j++) length += Distance(pieces[j].A, pieces[j].B);
-                    if (pieces[i].Wide && length < 3 * wide && j - i < pieces.Count) for (var k = i; k < j; k++) pieces[k] = pieces[k] with { Wide = false };
-                    i = j;
+                    var parted = new List<(Pt A, Pt B, double Width)>();
+                    foreach (var p in pieces)
+                        if (p.Width > run.Width) parted.Add(p);
+                        else Part(parted, p.A, p.B, width);
+                    // A wide bit too short to matter only makes the track ragged.
+                    for (var i = 0; i < parted.Count;)
+                    {
+                        var j = i;
+                        double length = 0;
+                        for (; j < parted.Count && parted[j].Width >= width == parted[i].Width >= width; j++) length += Distance(parted[j].A, parted[j].B);
+                        if (parted[i].Width >= width && length < (j - i < parted.Count ? 3 : 2) * width) for (var k = i; k < j; k++) if (parted[k].Width == width) parted[k] = parted[k] with { Width = run.Width };
+                        i = j;
+                    }
+                    pieces = parted;
                 }
                 for (var i = 0; i < pieces.Count;)
                 {
                     var points = new List<Pt> { pieces[i].A };
                     var j = i;
-                    for (; j < pieces.Count && pieces[j].Wide == pieces[i].Wide; j++) points.Add(pieces[j].B);
-                    runs.Add((run.Layer, Tidy(points), pieces[i].Wide ? wide : run.Width));
+                    for (; j < pieces.Count && pieces[j].Width == pieces[i].Width; j++) points.Add(pieces[j].B);
+                    runs.Add((run.Layer, Tidy(points), pieces[i].Width));
                     i = j;
                 }
 
-                void Part(Pt a, Pt b)
+                void Part(List<(Pt, Pt, double)> into, Pt a, Pt b, double width)
                 {
                     var length = Distance(a, b);
-                    if (Free(net, run.Layer, a, b, wide, true)) pieces.Add((a, b, true));
-                    else if (length < 2 * wide) pieces.Add((a, b, false));
+                    if (Free(net, run.Layer, a, b, width, true)) into.Add((a, b, width));
+                    else if (length < 2 * width) into.Add((a, b, run.Width));
                     else
                     {
                         // On whole units, or the halves would not meet.
                         var middle = new Pt(Math.Round((a.X + b.X) / 2), Math.Round((a.Y + b.Y) / 2));
-                        Part(a, middle);
-                        Part(middle, b);
+                        Part(into, a, middle, width);
+                        Part(into, middle, b, width);
                     }
                 }
             }

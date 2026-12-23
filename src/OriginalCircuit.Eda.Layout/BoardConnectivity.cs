@@ -23,10 +23,10 @@ public static class BoardConnectivity
             .Select(i => new NetIsland(n.Key, i.Select(s => s.Source).Distinct(ReferenceEqualityComparer.Instance).ToList())).ToList(), StringComparer.OrdinalIgnoreCase);
     }
 
-    // A net's copper, with what is added to it, in joined pieces.
-    internal static List<List<CopperShape>> Islands(LayoutBoard board, string net, IReadOnlyCollection<CopperShape> added, bool withPours = true)
+    // A net's copper, with what is added to it and without what does not count, in joined pieces.
+    internal static List<List<CopperShape>> Islands(LayoutBoard board, string net, IReadOnlyCollection<CopperShape> added, bool withPours = true, Func<CopperShape, bool>? without = null)
     {
-        var shapes = board.ByNet[net].Where(s => !s.IsBareHole && (withPours || s.Kind != PcbScopeTest.Zone)).Concat(added).ToList();
+        var shapes = board.ByNet[net].Where(s => !s.IsBareHole && (withPours || s.Kind != PcbScopeTest.Zone) && without?.Invoke(s) != true).Concat(added).ToList();
         var parent = Enumerable.Range(0, shapes.Count + 1).ToArray();   // the last is the net's plane layers
         int Root(int i)
         {

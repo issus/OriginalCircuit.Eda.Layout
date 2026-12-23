@@ -22,6 +22,9 @@ public enum RoutingFlaw
 
     /// <summary>A signal's track runs through a supply's area and cuts it up.</summary>
     CutSupply,
+
+    /// <summary>Wide copper is joined to the rest of its net by nothing but thin tracks.</summary>
+    Bottleneck,
 }
 
 /// <summary>Something that is joined, but not as it should be.</summary>
@@ -33,7 +36,7 @@ public sealed record RoutingRemark(RoutingFlaw Kind, string Subject, double Amou
 
 /// <summary>
 /// Looks at a routed board as a person would who asks not whether it is joined, but whether it will work: pairs that parted, fast nets
-/// with needless vias or nothing to return by, buses all over the place, and supplies that are cut up. None of this breaks a rule.
+/// with needless vias or nothing to return by, buses all over the place, supplies that are cut up, and wide copper that ends in a thin track. None of this breaks a rule.
 /// The zones have to be poured.
 /// </summary>
 public sealed class RoutingReview
@@ -56,6 +59,7 @@ public sealed class RoutingReview
         References(options);
         Groups(board, options);
         Supplies(options);
+        Bottlenecks();
     }
 
     /// <summary>What was found, the kinds in their order and the worst of each first.</summary>
@@ -181,6 +185,25 @@ public sealed class RoutingReview
         Add(RoutingFlaw.CutSupply, cuts.Select(c => (c.Key.Zone, c.Value.Values.Sum(), $"{F(c.Value.Values.Sum())} mm of signals run through {c.Key.Zone} on {_board.LayerName(c.Key.Layer)}: {string.Join(", ", c.Value.OrderByDescending(n => n.Value).Take(4).Select(n => $"{n.Key} {F(n.Value)}"))}"))
             .Where(c => c.Item2 > options.ThroughSupply.ToMm()));
     }
+
+    // What is wide on a net is wide for its current, all the way: without the thin tracks it should still be joined.
+    private void Bottlenecks()
+    {
+        var found = new List<(string, double, string)>();
+        foreach (var net in _board.ByNet)
+        {
+            if (_board.WideCopper(net.Key) is not (>= LayoutBoard.Wide and var wide)) continue;
+            bool IsThin(CopperShape s) => s.Kind is PcbScopeTest.Track or PcbScopeTest.Arc && s.Radius * 2 < wide / 4;
+            bool IsLarge(CopperShape s) => s.Kind is PcbScopeTest.Fill or PcbScopeTest.Region || s.Source is IPcbPad && Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) >= LargePad * LayoutBoard.Millimetre;
+            int Pieces(Func<CopperShape, bool>? without) => BoardConnectivity.Islands(_board, net.Key, [], without: without).Count(i => i.Any(IsLarge));
+            if (Pieces(IsThin) is var apart && apart <= Pieces(null)) continue;
+            var thin = net.Where(IsThin).Sum(s => s.Lines.Sum(l => NetGraph.Length(l.A, l.B))) / LayoutBoard.Millimetre;
+            found.Add((net.Key, thin, $"{net.Key} has copper {F(wide / LayoutBoard.Millimetre)} mm wide, in {apart} pieces joined by {F(thin)} mm of track down to {net.Where(IsThin).Min(s => s.Radius * 2) / LayoutBoard.Millimetre:0.##} mm wide"));
+        }
+        Add(RoutingFlaw.Bottleneck, found);
+    }
+
+    private const double LargePad = 2.5;     // in millimetres; smaller ones, as of a gate or a divider, may well have a thin track
 
     /// <summary>The review in words: how much of each kind, then the worst of it.</summary>
     /// <param name="each">How many of a kind to list.</param>
