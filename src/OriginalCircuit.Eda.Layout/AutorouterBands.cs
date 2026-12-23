@@ -537,6 +537,12 @@ public sealed partial class Autorouter
         Pt a = map.Origin(h).At, b = map.Target(h).At, c = map.Apex(h).At, d = b - a;
         var foot = ((c.X - a.X) * d.X + (c.Y - a.Y) * d.Y) / (d.X * d.X + d.Y * d.Y);
         if (foot is <= 0 or >= 1) return null;
+        return (Over(map, h, look, width), Distance(CopperShape.Closest(c, a, b), c));
+    }
+
+    // How far a track beyond an edge of a triangle has to be from the corner facing it, over what cuts that corner off.
+    private double Over(Sketch map, int h, CopperShape look, double width)
+    {
         var needs = Keep(map.Apex(h), look, width);
         int across = map.Next(h), side = map.Next(across);
         double at = 0;
@@ -548,8 +554,7 @@ public sealed partial class Autorouter
             at = Math.Max(Keep(map.Apex(h), node.Band.Look, node.Band.Width), last is null ? 0 : at + Apart(last.Look, last.Width, node.Band.Look, node.Band.Width));
             last = node.Band;
         }
-        if (last is not null) needs = Math.Max(needs, at + Apart(last.Look, last.Width, look, width));
-        return (needs, Distance(CopperShape.Closest(c, a, b), c));
+        return last is null ? needs : Math.Max(needs, at + Apart(last.Look, last.Width, look, width));
     }
 
     private double Alone(Sketch map, int wall, CopperShape look, double width)
@@ -1303,10 +1308,12 @@ public sealed partial class Autorouter
             }
             // Where two are each inside the other, at different places, the one with fewer inside it goes first.
             var left = gatesOf.Keys.OrderBy(b => inside[b].Count == 0 ? 1 : 0).ThenBy(b => inside[b].Count).ThenBy(b => gatesOf[b].Count).ThenBy(b => b.Net, StringComparer.OrdinalIgnoreCase).ToList();
+            var order = new List<Sketch.Band>();
             while (left.Count > 0)
             {
                 var band = left.MinBy(b => inside[b].Count(o => !made.ContainsKey(o)))!;
                 left.Remove(band);
+                order.Add(band);
                 made[band] = Tidy(TautPath.Find(band.First.Vertex!.At, band.Last.Vertex!.At, Pegs(map, band, gatesOf[band], made)));
             }
             // One that has got its place before another that came nearer than it could know moves over, if it can.
@@ -1314,7 +1321,8 @@ public sealed partial class Autorouter
             {
                 var near = TooClose(gatesOf.Keys);
                 if (near.Count == 0) break;
-                foreach (var band in near) made[band] = Tidy(TautPath.Find(band.First.Vertex!.At, band.Last.Vertex!.At, Pegs(map, band, gatesOf[band], made)));
+                foreach (var band in near.OrderBy(order.IndexOf))
+                    made[band] = Tidy(TautPath.Find(band.First.Vertex!.At, band.Last.Vertex!.At, Pegs(map, band, gatesOf[band], made, o => inside.TryGetValue(o, out var within) && within.Contains(band) && !inside[band].Contains(o))));
             }
         }
         List<Sketch.Band> TooClose(IEnumerable<Sketch.Band> bands)
@@ -1351,7 +1359,7 @@ public sealed partial class Autorouter
     }
 
     // A place where a band crosses an edge: the half-edge as met from the triangle it leaves, and how manieth of those crossing it is.
-    private readonly record struct Gate(int Half, int Index, List<(Sketch.Vertex Vertex, int Side)> Beyond);
+    private readonly record struct Gate(int Half, int Index, List<(int Half, int Side)> Beyond);
 
     private List<Gate> Gates(Sketch map, Sketch.Band band)
     {
@@ -1363,7 +1371,7 @@ public sealed partial class Autorouter
             var i = 0;
             while (!ReferenceEquals(map.Crossing(h, i), n)) i++;
             // What lies just beyond the sides of the triangles before and after it that are not crossed.
-            var beyond = new List<(Sketch.Vertex, int)>();
+            var beyond = new List<(int, int)>();
             if (n.Prev!.Edge < 0) { Look(map.Next(h), 1); Look(map.Next(map.Next(h)), -1); }
             int p = map.Next(h ^ 1), q = map.Next(p);
             if (p >> 1 != n.Next.Edge) Look(p, -1);
@@ -1373,7 +1381,7 @@ public sealed partial class Autorouter
                 // Unless there are tracks between that go past it.
                 if (!map.IsFace(side ^ 1)) return;
                 var count = map.CountOn(side >> 1);
-                if (count == 0 || Enumerable.Range(0, count).Any(k => map.Partner(map.Crossing(side, k), side ^ 1)?.Vertex is not null)) beyond.Add((map.Apex(side ^ 1), way));
+                if (count == 0 || Enumerable.Range(0, count).Any(k => map.Partner(map.Crossing(side, k), side ^ 1)?.Vertex is not null)) beyond.Add((side ^ 1, way));
             }
             gates.Add(new Gate(h, i, beyond));
         }
@@ -1406,7 +1414,8 @@ public sealed partial class Autorouter
 
     // What a band has to keep from, in the order it passes: the points of the map with room for what runs between, and the corners
     // of the nearest bands beside it that have their place already.
-    private List<TautPath.Peg> Pegs(Sketch map, Sketch.Band band, List<Gate> gates, Dictionary<Sketch.Band, List<Pt>> made)
+    // Those that yield to it do not count: they come to where it leaves them room.
+    private List<TautPath.Peg> Pegs(Sketch map, Sketch.Band band, List<Gate> gates, Dictionary<Sketch.Band, List<Pt>> made, Func<Sketch.Band, bool>? yields = null)
     {
         var pegs = new List<TautPath.Peg>();
         // The corners of the bands beside it, each with the gate it is nearest to.
@@ -1425,7 +1434,7 @@ public sealed partial class Autorouter
                     var next = map.Crossing(gates[g].Half, i).Band;
                     distance += Apart(last.Look, last.Width, next.Look, next.Width);
                     last = next;
-                    if (!made.ContainsKey(next)) continue;
+                    if (!made.ContainsKey(next) || yields?.Invoke(next) == true) continue;
                     placed[way, g] = true;
                     if (Same(next.Net, band.Net)) break;
                     if (!beside.TryGetValue(next, out var at)) beside[next] = at = new(ReferenceEqualityComparer.Instance);
@@ -1464,7 +1473,7 @@ public sealed partial class Autorouter
             return pegs;
         }
         var byGate = corners.ToLookup(c => c.Gate);
-        bool Rounded(Sketch.Vertex v) => !ReferenceEquals(v, band.First.Vertex) && !ReferenceEquals(v, band.Last.Vertex) && map.Around(v).Any(o => map.CountOn(o >> 1) > 0 && !Same(map.Crossing(o, 0).Band.Net, band.Net));
+        bool Ends(Sketch.Vertex v) => ReferenceEquals(v, band.First.Vertex) || ReferenceEquals(v, band.Last.Vertex);
         for (var g = 0; g < gates.Count; g++)
         {
             var (h, i, beyond) = gates[g];
@@ -1476,9 +1485,9 @@ public sealed partial class Autorouter
             // What a band in its place goes round is that band's business.
             if (placed[0, g]) fromLeft = Keep(map.Target(h), band.Look, band.Width);
             if (placed[1, g]) fromRight = Keep(map.Origin(h), band.Look, band.Width);
-            // Its own copper it may cross on whichever side, as long as no other goes round that.
-            if (fromLeft > 0 || Rounded(map.Target(h))) pegs.Add(new TautPath.Peg(left, fromLeft, 1, right, g, Spare: spare));
-            if (fromRight > 0 || Rounded(map.Origin(h))) pegs.Add(new TautPath.Peg(right, fromRight, -1, left, g, Spare: spare));
+            // Its own copper too, though it may touch that: others may be on the other side of it.
+            if (!Ends(map.Target(h))) pegs.Add(new TautPath.Peg(left, fromLeft, 1, right, g, Spare: spare));
+            if (!Ends(map.Origin(h))) pegs.Add(new TautPath.Peg(right, fromRight, -1, left, g, Spare: spare));
             // In the order they come along the way through the gate.
             var on = new Pt(right.Y - left.Y, left.X - right.X);
             var (ours, theirs) = (new Queue<(int, int, Pt At, double Distance, int Side)>(byGate[g].Where(c => c.Side > 0).OrderBy(c => c.Order)), new Queue<(int, int, Pt At, double Distance, int Side)>(byGate[g].Where(c => c.Side < 0).OrderBy(c => c.Order)));
@@ -1489,7 +1498,8 @@ public sealed partial class Autorouter
             }
             foreach (var b in beyond)
             {
-                var keep = Keep(b.Vertex, band.Look, band.Width);
+                // Past what runs between that and the side.
+                var (vertex, keep) = (map.Apex(b.Half), Over(map, b.Half, band.Look, band.Width));
                 if (keep <= 0) continue;
                 // On the side it is passed on, if it is, just before or after.
                 var side = b.Side;
@@ -1497,8 +1507,8 @@ public sealed partial class Autorouter
                 {
                     if (g - d >= 0 && SideAt(g - d) is var s and not 0 || g + d < gates.Count && (s = SideAt(g + d)) != 0) { side = s; break; }
                 }
-                pegs.Add(new TautPath.Peg(b.Vertex.At, keep, side, null, g));
-                int SideAt(int at) => ReferenceEquals(map.Target(gates[at].Half), b.Vertex) ? 1 : ReferenceEquals(map.Origin(gates[at].Half), b.Vertex) ? -1 : 0;
+                pegs.Add(new TautPath.Peg(vertex.At, keep, side, null, g));
+                int SideAt(int at) => ReferenceEquals(map.Target(gates[at].Half), vertex) ? 1 : ReferenceEquals(map.Origin(gates[at].Half), vertex) ? -1 : 0;
             }
         }
         return pegs;

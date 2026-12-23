@@ -11,7 +11,7 @@ internal static class TautPath
     // at the gate beyond what is needed.
     public readonly record struct Peg(Pt At, double Distance, int Side, Pt? Across, int Gate, bool Loose = false, double Spare = double.PositiveInfinity);
 
-    private const double Bend = 50 * Math.PI / 180;     // the most for one corner
+    private const double Bend = 50 * Math.PI / 180;     // the most for one corner, unless there is no room for how far those stick out
 
     private readonly record struct Contact(int From, int To, Pt At, double Distance, int Side, int Peg);
 
@@ -45,8 +45,8 @@ internal static class TautPath
                     {
                         if (Same(a, pegs[k]) || Same(b, pegs[k])) continue;
                         // What it passes while it goes round one of the two it does not pass on the straight piece.
-                        if (pegs[k].Side != a.Side && rounds[i].Passed?.TryGetValue(g, out var gone) == true && gone < rounds[i].Turn - 0.01) continue;
-                        if (pegs[k].Side != b.Side && rounds[i + 1].Passed?.TryGetValue(g, out var yet) == true && yet > 0.01) continue;
+                        if (!pegs[k].Loose && pegs[k].Side != a.Side && rounds[i].Passed?.TryGetValue(g, out var gone) == true && gone < rounds[i].Turn - 0.01) continue;
+                        if (!pegs[k].Loose && pegs[k].Side != b.Side && rounds[i + 1].Passed?.TryGetValue(g, out var yet) == true && yet > 0.01) continue;
                         // While it is passing one it bends round, what lies across from that need only be far enough away.
                         if (Lack(p, q, u, pegs[k], !pegs[k].Loose && g > a.To && g < b.From) is var lack && lack > worst.Amount) worst = (lack, i, k);
                     }
@@ -58,6 +58,13 @@ internal static class TautPath
             // Round one it bends round already, only wider?
             var there = contacts.FindIndex(c => c.Peg >= 0 && c.Side == peg.Side && c.At == peg.At);
             if (there < 0) there = new[] { worst.After, worst.After + 1 }.FirstOrDefault(i => Covers(peg, contacts[i]), -1);
+            // One that is there but in the way before or after its turn is moved.
+            if (there >= 0 && there != worst.After && there != worst.After + 1 && contacts[there].Distance >= contact.Distance)
+            {
+                contacts.RemoveAt(there);
+                if (there < worst.After) worst.After--;
+                there = -1;
+            }
             if (there >= 0) contacts[there] = contact;
             else
             {
@@ -114,31 +121,53 @@ internal static class TautPath
         }
 
         bends = contacts.Skip(1).SkipLast(1).Select(c => c.Peg).ToList();
-        var way = new List<Pt> { from };
-        for (var i = 1; i < contacts.Count - 1; i++)
+        var (way, lacks) = (Corners(Bend), 0.0);
+        if (contacts.Count > 2)
         {
-            var u = Tangent(contacts[i - 1], contacts[i]).Way;
-            var (turn, _, tight) = Round(i);
-            var (at, r, side) = (contacts[i].At, contacts[i].Distance, contacts[i].Side);
-            // The corners stick out beyond the circle: not where there is no room for it. There it touches.
-            var touches = tight.Where(t => t > 0.02 && t < turn - 0.02).Append(turn).Order().ToList();
-            double last = 0;
-            foreach (var next in touches)
-            {
-                if (next - last < 0.02 && next < turn) continue;
-                var corners = Math.Max(1, (int)Math.Ceiling(Math.Abs(next - last) / Bend));
-                var each = (next - last) / corners;
-                for (var k = 0; k < corners; k++)
-                {
-                    // The corner between two of the tangents, r from the peg.
-                    var w = u.Rotate((last + (k + 0.5) * each) * side * 180 / Math.PI);
-                    way.Add(new Pt(at.X + side * w.Y * r / Math.Cos(each / 2), at.Y - side * w.X * r / Math.Cos(each / 2)));
-                }
-                last = next;
-            }
+            lacks = Short(way);
+            for (var finer = Bend / 2; lacks > 2 && finer > 0.1; finer /= 2)
+                if (Corners(finer) is var other && Short(other) is var less && less < lacks) (way, lacks) = (other, less);
         }
-        way.Add(to);
         return way;
+
+        // By how much the corners come nearer to anything than they should.
+        double Short(List<Pt> points)
+        {
+            double most = 0;
+            foreach (var peg in pegs)
+                if (peg.Distance > 0)
+                    for (var i = 0; i + 1 < points.Count; i++) most = Math.Max(most, peg.Distance - CopperShape.SegmentDistance(points[i], points[i + 1], peg.At, peg.At).D);
+            return most;
+        }
+
+        List<Pt> Corners(double bend)
+        {
+            var way = new List<Pt> { from };
+            for (var i = 1; i < contacts.Count - 1; i++)
+            {
+                var u = Tangent(contacts[i - 1], contacts[i]).Way;
+                var (turn, _, tight) = Round(i);
+                var (at, r, side) = (contacts[i].At, contacts[i].Distance, contacts[i].Side);
+                // The corners stick out beyond the circle: not where there is no room for it. There it touches.
+                var touches = tight.Where(t => t > 0.02 && t < turn - 0.02).Append(turn).Order().ToList();
+                double last = 0;
+                foreach (var next in touches)
+                {
+                    if (next - last < 0.02 && next < turn) continue;
+                    var corners = Math.Max(1, (int)Math.Ceiling(Math.Abs(next - last) / bend));
+                    var each = (next - last) / corners;
+                    for (var k = 0; k < corners; k++)
+                    {
+                        // The corner between two of the tangents, r from the peg.
+                        var w = u.Rotate((last + (k + 0.5) * each) * side * 180 / Math.PI);
+                        way.Add(new Pt(at.X + side * w.Y * r / Math.Cos(each / 2), at.Y - side * w.X * r / Math.Cos(each / 2)));
+                    }
+                    last = next;
+                }
+            }
+            way.Add(to);
+            return way;
+        }
     }
 
     // The bends of a thread through the gates. From the last bend, what it may head for lies between the way past the nearest peg on
