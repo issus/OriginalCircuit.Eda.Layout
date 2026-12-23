@@ -52,6 +52,15 @@ internal sealed class LayoutBoard
         ByNet = Shapes.Where(s => s.Net is not null).ToLookup(s => s.Net!, StringComparer.OrdinalIgnoreCase);
     }
 
+    // The same board with other copper; its holes are left as they were.
+    public LayoutBoard(LayoutBoard like, IEnumerable<CopperShape> shapes)
+    {
+        (Board, Rules, Copper, Signal, Planes, Holes, Edge, Cutouts, Keepouts) = (like.Board, like.Rules, like.Copper, like.Signal, like.Planes, like.Holes, like.Edge, like.Cutouts, like.Keepouts);
+        Shapes.AddRange(shapes);
+        foreach (var s in Shapes) Index.Add(s);
+        ByNet = Shapes.Where(s => s.Net is not null).ToLookup(s => s.Net!, StringComparer.OrdinalIgnoreCase);
+    }
+
     public IPcbDocument Board { get; }
     public BoardRules Rules { get; }
     public List<PcbLayerInfo> Copper { get; }

@@ -456,6 +456,9 @@ public sealed class BoardPlacement
 
     internal LayoutBoard Board => _board;
 
+    // The board with its parts where they are taken to be.
+    internal LayoutBoard AsPlaced() => new(_board, _board.Shapes.Where(s => s.Component is null || !_parts.ContainsKey(s.Component)).Concat(_parts.Values.SelectMany(p => p.Copper)));
+
     // The move that takes a part from one pose to another.
     internal static Move Between(PartPose from, PartPose to) => MoveTo(from, to);
 
