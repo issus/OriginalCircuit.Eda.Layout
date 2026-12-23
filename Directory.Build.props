@@ -12,6 +12,9 @@
     <Version>1.0.0-alpha.1</Version>
     <!-- The repositories sit side by side; Directory.Build.local.props (not committed) can say otherwise. -->
     <EdaAbstractionsProject>$(MSBuildThisFileDirectory)../OriginalCircuit.Eda.Abstractions/src/OriginalCircuit.Eda.Abstractions/OriginalCircuit.Eda.Abstractions.csproj</EdaAbstractionsProject>
+    <!-- AltiumSharp, for the command-line tool, has a copy of Eda.Abstractions within it. When it is there, all is built on that one. -->
+    <AltiumProject>$(MSBuildThisFileDirectory)../AltiumSharp/src/OriginalCircuit.Altium/OriginalCircuit.Altium.csproj</AltiumProject>
+    <EdaAbstractionsProject Condition="Exists('$(AltiumProject)')">$(MSBuildThisFileDirectory)../AltiumSharp/shared/OriginalCircuit.Eda.Abstractions/src/OriginalCircuit.Eda.Abstractions/OriginalCircuit.Eda.Abstractions.csproj</EdaAbstractionsProject>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
 </Project>

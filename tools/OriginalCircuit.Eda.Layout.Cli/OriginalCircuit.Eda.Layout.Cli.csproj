@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>eda-layout</AssemblyName>
+    <RootNamespace>OriginalCircuit.Eda.Layout.Cli</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\OriginalCircuit.Eda.Layout\OriginalCircuit.Eda.Layout.csproj" />
+    <ProjectReference Include="$(EdaAbstractionsProject)" />
+    <!-- The formats it opens. AltiumSharp has to be built on the same copy of Eda.Abstractions as Layout is. -->
+    <ProjectReference Include="$(AltiumProject)" />
+  </ItemGroup>
+
+</Project>

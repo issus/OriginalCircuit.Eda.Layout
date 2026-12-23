@@ -6,6 +6,17 @@ It works on `IPcbDocument` from [OriginalCircuit.Eda.Abstractions](https://githu
 gives a board's copper, holes, layers, outline, nets, zones, keepouts and design rules without saying which program made it. A
 format library that implements it (AltiumSharp does) gets everything here.
 
+## From the command line
+
+```
+eda-layout check Board.PcbDoc                                   what is wrong with it
+eda-layout try Board.PcbDoc edits.json                          what a list of edits would do
+eda-layout apply Board.PcbDoc edits.json --out Board-2.PcbDoc   does it, and saves the board if nothing is worse
+```
+
+[Checking and editing a board from the command line](guides/agents/editing-boards.md) tells how, for people and for agents. The tool
+is in `tools/` and opens Altium boards through AltiumSharp; another format needs one more case in `BoardFile`.
+
 ## Routing
 
 ```csharp
@@ -52,6 +63,34 @@ connection in, as long as fewer are then left open. A net that comes apart again
 pads, tracks and vias, which no pour can undo. Inner layers that one net's copper mostly fills are not routed on; name `Layers`
 to choose yourself.
 
+## Lists of edits
+
+What the command line does is there in code, on any board:
+
+```csharp
+var run = BoardEdits.Parse(json).Run(board, pour: zones => altiumBoard.Pour(zones.Cast<PcbPolygon>()));
+Console.WriteLine(run.ToText());                          // each edit with its notes, then what changed
+if (run.Change?.Verdict == Verdict.Better) await board.SaveAsync(path);
+```
+
+`BoardReport.Of(board)` runs every check here and notes where nets, parts and zones stand. `BoardComparison.Between(before, after)`
+gives the problems that are new and gone, the nets whose copper changed, with their lengths and delays, and whether the board is better.
+
+## Channels
+
+A sheet of the schematic that is on the board several times need be laid out only once:
+
+```csharp
+var drivers = BoardChannels.Find(board)[0];               // Channels, each with a Name and its Parts
+var copy = ChannelCopy.Plan(board, drivers.Channels[0], drivers.Channels.Skip(1).ToList());
+foreach (var t in copy.Targets)
+    Console.WriteLine($"{t.Channel.Name}: {t.Moves.Count} parts move, {t.Findings.Count} things in the way, still to route: {string.Join(", ", t.NetsToRoute)}");
+copy.Apply();
+```
+
+Parts are matched by `IPcbComponent.SchematicPath`. Tracks, arcs, vias and local zones within the channel are copied to the copy's own
+nets, and what differs there is taken up; what leads out is left to be routed. A copy that is alike already stays untouched.
+
 ## Checks
 
 ```csharp
@@ -59,6 +98,9 @@ foreach (var v in ClearanceCheck.Run(board)) Console.WriteLine(v.Description);
 
 var open = BoardConnectivity.Find(board).Where(net => net.Value.Count > 1);   // nets still in pieces
 ```
+
+`RuleCheck.Run(board)` holds widths, routing layers, via and hole sizes, annular rings, distances between holes and to the board's edge
+against their rules.
 
 `BoardRules` answers what the rules say about one net, in one object:
 
@@ -184,8 +226,9 @@ await new RasterRenderer().RenderAsync(view.Draw, "area.png", new RenderOptions 
 
 ## Building
 
-The Abstractions repository is expected beside this one. To use it from elsewhere, set `EdaAbstractionsProject` in a
-`Directory.Build.local.props`.
+AltiumSharp is expected beside this repository, with its submodules: the command-line tool uses it, and all is built on the copy of
+Abstractions within it. The library alone needs only the Abstractions repository beside it. To use either from elsewhere, set
+`AltiumProject` and `EdaAbstractionsProject` in a `Directory.Build.local.props`; both must come to the same copy of Abstractions.
 
 ```
 dotnet test OriginalCircuit.Eda.Layout.sln
