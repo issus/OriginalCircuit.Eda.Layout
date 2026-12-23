@@ -48,6 +48,39 @@ public class LengthTests
     }
 
     [Fact]
+    public void A_way_goes_through_a_resistor_and_vias_and_dead_ends_are_told_apart()
+    {
+        var b = new TestBoard(60, 40);
+        b.StackupList.AddRange([
+            new PcbStackLayerInfo("L1", PcbStackMaterialKind.Copper, Mm(0.035)) { Layer = 1 },
+            new PcbStackLayerInfo("FR4", PcbStackMaterialKind.Dielectric, Mm(1.5)) { DielectricConstant = 4 },
+            new PcbStackLayerInfo("L2", PcbStackMaterialKind.Copper, Mm(0.035)) { Layer = 2 }]);
+        var from = b.AddPad(b.AddPart("U1", 5, 5), "A", 0, 0);
+        var to = b.AddPad(b.AddPart("U2", 40, 5), "B", 0, 0);
+        var r = b.AddPart("R1", 20, 5);
+        b.AddPad(r, "A", -0.5, 0, 0.6, 0.6); b.AddPad(r, "B", 0.5, 0, 0.6, 0.6);
+        b.CreateTrack(P(5, 5), P(19.5, 5), Mm(0.2), 1, "A");
+        b.CreateTrack(P(10, 5), P(10, 8), Mm(0.2), 1, "A");             // a dead end, 3 mm long
+        b.CreateTrack(P(20.5, 5), P(25, 5), Mm(0.2), 1, "B");
+        b.CreateVia(P(25, 5), Mm(0.5), Mm(0.25), 1, 2, "B");
+        b.CreateTrack(P(25, 5), P(35, 5), Mm(0.2), 2, "B");
+        b.CreateVia(P(35, 5), Mm(0.5), Mm(0.25), 1, 2, "B");
+        b.CreateTrack(P(35, 5), P(40, 5), Mm(0.2), 1, "B");
+        var lengths = new BoardLengths(b);
+        var way = lengths.Between(from, to)!;
+        Assert.Equal((34.0, 2), (Math.Round(way.Length.ToMm(), 3), way.Vias));
+        Assert.Equal(["A", "B"], way.Nets);
+        Assert.Equal("R1", Assert.Single(way.Through).Designator);
+        // Two barrels of 1.535 mm in a dielectric of 4: 6.67 ps/mm.
+        Assert.Equal(2 * 1.535 * 2 / 0.299792458, way.ViaDelay, 2);
+        Assert.Equal(way.ViaDelay, lengths.Net("B").ViaDelay, 6);
+        Assert.Equal(way.Delay + way.ViaDelay, way.PhysicalDelay, 6);
+        Assert.Equal((17.5, 3.0), (Math.Round(lengths.Net("A").Length.ToMm(), 3), Math.Round(lengths.Net("A").DeadEnds.ToMm(), 3)));
+        Assert.Equal(Coord.Zero, lengths.Net("B").DeadEnds);
+        Assert.Null(lengths.Between(from, to, maxParts: 0));
+    }
+
+    [Fact]
     public void Delay_comes_from_the_profile_the_nets_rule_names_and_otherwise_from_the_stackup()
     {
         var b = new TestBoard(60, 40);

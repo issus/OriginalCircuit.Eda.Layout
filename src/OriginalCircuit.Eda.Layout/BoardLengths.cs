@@ -20,10 +20,43 @@ public sealed record NetLength(string Net, Coord Length, double Delay)
     public bool IsJoined { get; init; }
 
     /// <summary>
+    /// How long a signal takes through the barrels of the net's vias, in picoseconds: each from the first to the last layer something
+    /// joins it on. Worked out from the stackup. Programs that match lengths, Altium Designer for one, leave it out.
+    /// </summary>
+    public double ViaDelay { get; init; }
+
+    /// <summary>The delay with that of the vias.</summary>
+    public double PhysicalDelay => Delay + ViaDelay;
+
+    /// <summary>The length of the tracks that lead nowhere, which <see cref="Length"/> counts as well.</summary>
+    public Coord DeadEnds { get; init; }
+
+    /// <summary>
     /// Whether the delay, or part of it, was worked out from the stackup because no impedance profile gives it. Such a delay
     /// is good to a few percent.
     /// </summary>
     public bool IsDelayEstimated { get; init; }
+}
+
+/// <summary>The way from one pad to another along the copper.</summary>
+/// <param name="From">Where it starts.</param>
+/// <param name="To">Where it ends.</param>
+/// <param name="Length">The length of the shortest way. Vias and what is between the pads of a part add nothing.</param>
+/// <param name="Delay">How long a signal takes along it, in picoseconds.</param>
+/// <param name="ViaDelay">How long it takes through the vias on the way.</param>
+public sealed record PathLength(IPcbPad From, IPcbPad To, Coord Length, double Delay, double ViaDelay)
+{
+    /// <summary>The delay with that of the vias.</summary>
+    public double PhysicalDelay => Delay + ViaDelay;
+
+    /// <summary>How many vias are on the way.</summary>
+    public int Vias { get; init; }
+
+    /// <summary>The nets it follows, in order.</summary>
+    public IReadOnlyList<string> Nets { get; init; } = [];
+
+    /// <summary>The parts in series on the way, such as a resistor or a capacitor.</summary>
+    public IReadOnlyList<IPcbComponent> Through { get; init; } = [];
 }
 
 /// <summary>How a differential pair runs.</summary>
@@ -172,6 +205,9 @@ public sealed class BoardLengths
         return _measured[net] = new NetLength(net, Whole(byLayer.Values.Sum()), delay)
         {
             ByLayer = byLayer.ToDictionary(l => l.Key, l => Whole(l.Value)), Vias = _vias[net].Count(), IsDelayEstimated = estimated,
+            ViaDelay = _vias[net].Sum(v => BarrelDelay(LayersAt(v, net))),
+            DeadEnds = Whole(RoutingRepair.Hanging(_board, net, s => s.Component is null && s.Zone is null && s.Source is IPcbTrack or IPcbArc or IPcbVia, new HashSet<object>(ReferenceEqualityComparer.Instance))
+                .Sum(o => o is IPcbTrack t ? Distance(Pt.Of(t.Start), Pt.Of(t.End)) : o is IPcbArc a ? new Run(a.Layer, Flatten(a), 0).Length : 0)),
             IsJoined = BoardConnectivity.Islands(_board, net, []).Count(i => i.Any(s => s.Source is IPcbPad)) <= 1,
         };
     }
@@ -235,7 +271,7 @@ public sealed class BoardLengths
     private static bool Inside(CopperShape shape, Pt p) => GapTo(shape, p) <= 0;
 
     // The delay of a millimetre of a net's track, in picoseconds: as the net's impedance profile has it, else worked out.
-    private (double PerMm, bool Estimated) DelayOf(string net, int layer, double width) =>
+    internal (double PerMm, bool Estimated) DelayOf(string net, int layer, double width) =>
         _rules.Profile(net, layer) is { } name && _profiles.TryGetValue(name, out var profile) && profile.ByLayer.TryGetValue(layer, out var track) && track.Delay is { } delay
             ? (delay, false) : (EstimateDelay(layer, Mm(width)), true);
 
@@ -271,6 +307,90 @@ public sealed class BoardLengths
             }
             return null;
         }
+    }
+
+    // The layers on which something of the net joins a via.
+    private List<int> LayersAt(IPcbVia via, string net) => _board.ByNet[net].Where(s => ReferenceEquals(s.Source, via))
+        .Where(s => _board.Planes.TryGetValue(s.Layer, out var plane) && string.Equals(plane, net, StringComparison.OrdinalIgnoreCase)
+            || _board.Index.Near(s, 1).ToList().Any(o => !ReferenceEquals(o.Source, via) && !o.IsBareHole && string.Equals(o.Net, net, StringComparison.OrdinalIgnoreCase)
+                && CopperShape.Gap(s, o, s.Slack + o.Slack + 1).Gap <= s.Slack + o.Slack + 1)).Select(s => s.Layer).ToList();
+
+    // The delay through a barrel from the first to the last of some layers, in picoseconds.
+    private double BarrelDelay(IReadOnlyCollection<int> layers)
+    {
+        var at = layers.Select(l => _board.Copper.FindIndex(c => c.Id == l)).Where(i => i >= 0).ToList();
+        if (at.Count == 0 || at.Min() == at.Max()) return 0;
+        int first = _board.Copper[at.Min()].Id, last = _board.Copper[at.Max()].Id;
+        var stack = _board.Board.Stackup;
+        int from = -1, to = -1;
+        for (var i = 0; i < stack.Count; i++) if (stack[i].Kind == PcbStackMaterialKind.Copper) { if (stack[i].Layer == first) from = i; if (stack[i].Layer == last) to = i; }
+        // Without a stackup, a board of the usual thickness.
+        if (from < 0 || to <= from) return 1.6 * (at.Max() - at.Min()) / Math.Max(1, _board.Copper.Count - 1) * Math.Sqrt(UsualDielectric) / SpeedOfLight;
+        double delay = 0, constant = UsualDielectric;
+        for (var i = from + 1; i <= to; i++)
+        {
+            if (stack[i].Kind == PcbStackMaterialKind.Dielectric) constant = stack[i].DielectricConstant ?? UsualDielectric;
+            delay += stack[i].Thickness.ToMm() * Math.Sqrt(constant) / SpeedOfLight;
+        }
+        return delay;
+    }
+
+    private readonly Dictionary<string, NetGraph> _graphs = new(StringComparer.OrdinalIgnoreCase);
+    private ILookup<string, (IPcbPad In, IPcbPad Out, IPcbComponent Part)>? _series;
+
+    /// <summary>
+    /// Measures the way from one pad to another, also where parts with two pads are in series on it: the delay from chip to chip,
+    /// across the resistor between them.
+    /// </summary>
+    /// <param name="from">Where to start.</param>
+    /// <param name="to">Where to end.</param>
+    /// <param name="maxParts">How many parts in series to go through at most.</param>
+    /// <returns>The shortest way; null when copper and such parts do not join the two.</returns>
+    public PathLength? Between(IPcbPad from, IPcbPad to, int maxParts = 2)
+    {
+        if (from.NetName is null || to.NetName is null) return null;
+        _series ??= _board.Board.Components.Where(c => c.Pads.Count == 2 && c.Pads.All(p => p.NetName is not null) && !string.Equals(c.Pads[0].NetName, c.Pads[1].NetName, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(c => new (IPcbPad In, IPcbPad Out, IPcbComponent Part)[] { (c.Pads[0], c.Pads[1], c), (c.Pads[1], c.Pads[0], c) }).ToLookup(s => s.In.NetName!, StringComparer.OrdinalIgnoreCase);
+        return Search(from, maxParts, []);
+
+        PathLength? Search(IPcbPad start, int left, IReadOnlyList<string> seen)
+        {
+            var net = start.NetName!;
+            if (!_graphs.TryGetValue(net, out var graph)) _graphs[net] = graph = new NetGraph(_board, net);
+            if (!graph.Places.TryGetValue(start, out var node)) return null;
+            var reached = graph.From(node);
+            if (string.Equals(net, to.NetName, StringComparison.OrdinalIgnoreCase)) return graph.Places.TryGetValue(to, out var end) && reached.ContainsKey(end) ? Along(start, to, net, reached, end) : null;
+            if (left == 0) return null;
+            PathLength? best = null;
+            // Through a part to a net not yet passed. A supply is no way for a signal.
+            foreach (var (into, on, part) in _series[net])
+            {
+                if (seen.Contains(on.NetName!, StringComparer.OrdinalIgnoreCase) || _rules.RoleOf(on.NetName!) is NetRole.Power or NetRole.Ground && !string.Equals(on.NetName, to.NetName, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!graph.Places.TryGetValue(into, out var place) || !reached.ContainsKey(place) || Search(on, left - 1, [.. seen, net]) is not { } rest) continue;
+                var here = Along(start, into, net, reached, place);
+                if (best is not null && here.Length + rest.Length >= best.Length) continue;
+                best = new PathLength(start, to, here.Length + rest.Length, here.Delay + rest.Delay, here.ViaDelay + rest.ViaDelay)
+                {
+                    Vias = here.Vias + rest.Vias, Nets = [net, .. rest.Nets], Through = [part, .. rest.Through],
+                };
+            }
+            return best;
+        }
+    }
+
+    private PathLength Along(IPcbPad from, IPcbPad to, string net, Dictionary<NetGraph.Node, NetGraph.Reached> reached, NetGraph.Node end)
+    {
+        double length = 0, delay = 0, through = 0;
+        var vias = 0;
+        int? next = null;        // the layer on which the way goes on from the place looked at
+        for (var node = end; reached[node] is { From: { } before, By: var way }; node = before)
+        {
+            if (node.Source is IPcbVia && next is { } on && on != way.Layer) { vias++; through += BarrelDelay([way.Layer, on]); }
+            length += way.Length;
+            delay += Mm(way.Length) * DelayOf(net, way.Layer, way.Width is > 0 and < double.PositiveInfinity ? way.Width : 0.2 * LayoutBoard.Millimetre).PerMm;
+            next = way.Layer;
+        }
+        return new PathLength(from, to, Whole(length), delay, through) { Vias = vias, Nets = [net] };
     }
 
     /// <summary>Measures a differential pair.</summary>
@@ -350,24 +470,12 @@ public sealed class BoardLengths
                 findings.Add(new LengthFinding(LengthFindingKind.TooLong, rule, [n.Net], length, most, false, $"{n.Net} is {length:0.###} mm long, over {most:0.###} mm ({rule})"));
         }
 
-        foreach (var group in nets.Select(n => (Net: n, Rule: RuleOf<PcbRuleConstraint.MatchedLength>(new(PcbScopeTest.Track, n.Net, 0))))
-                     .Where(n => n.Rule.Constraint is { BetweenNets: true }).GroupBy(n => n.Rule.Name!))
-            Match(LengthFindingKind.Unmatched, group.Key, group.First().Rule.Constraint!, group.Select(n => (n.Net.Net, n.Net.Length.ToMm(), n.Net.Delay)).ToList());
+        foreach (var group in Matched())
+            Match(group.Kind, group.Rule, group.Constraint, group.Kind == LengthFindingKind.UnmatchedPair
+                ? group.Members.Select(m => _pairs[m]).Select(p => (p.Pair, (p.Positive.Length.ToMm() + p.Negative.Length.ToMm()) / 2, p.Delay)).ToList()
+                : group.Members.Select(Net).Select(n => (n.Net, n.Length.ToMm(), n.Delay)).ToList());
 
-        var pairs = _board.Board.DifferentialPairs.Select(Pair).Where(p => p.Positive is { IsJoined: true, Length: var l1 } && l1 > Coord.Zero && p.Negative is { IsJoined: true, Length: var l2 } && l2 > Coord.Zero)
-            .OrderBy(p => p.Pair, StringComparer.OrdinalIgnoreCase).ToList();
-        var matched = pairs.Select(p => (Pair: p, Rule: RuleOf<PcbRuleConstraint.MatchedLength>(new(PcbScopeTest.Net, null, 0, Pair: p.Pair)))).ToList();
-        foreach (var group in matched.Where(p => p.Rule.Constraint is { BetweenPairs: true }).GroupBy(p => p.Rule.Name!))
-            Match(LengthFindingKind.UnmatchedPair, group.Key, group.First().Rule.Constraint!,
-                group.Select(p => (p.Pair.Pair, (p.Pair.Positive.Length.ToMm() + p.Pair.Negative.Length.ToMm()) / 2, p.Pair.Delay)).ToList());
-        foreach (var p in pairs)
-        {
-            var (name, rule) = RuleOf<PcbRuleConstraint.MatchedLength>(new(PcbScopeTest.Track, p.Positive.Net, 0));
-            if (rule is { WithinPairs: true })
-                Match(LengthFindingKind.UnmatchedInPair, name!, rule, [(p.Positive.Net, p.Positive.Length.ToMm(), p.Positive.Delay), (p.Negative.Net, p.Negative.Length.ToMm(), p.Negative.Delay)]);
-        }
-
-        foreach (var p in pairs)
+        foreach (var p in JoinedPairs())
         {
             var (rule, asked) = RuleOf<PcbRuleConstraint.PairGap>(new(PcbScopeTest.Track, p.Positive.Net, _runs[p.Positive.Net].First().Layer));
             if (rule is null || asked is null) continue;
@@ -380,9 +488,6 @@ public sealed class BoardLengths
                     $"The tracks of {p.Pair} are {gap.ToMm():0.###} mm apart at ({p.LeastGapAt.X.ToMm():0.###}, {p.LeastGapAt.Y.ToMm():0.###}), under {least:0.###} mm ({rule})"));
         }
         return findings;
-
-        (string? Name, TConstraint? Constraint) RuleOf<TConstraint>(BoardRules.Subject s) where TConstraint : PcbRuleConstraint =>
-            _rules.RuleFor<TConstraint>(s) is { } rule ? (rule.Name, (TConstraint)rule.Constraint) : (null, null);
 
         void Match(LengthFindingKind kind, string rule, PcbRuleConstraint.MatchedLength asked, List<(string Name, double Length, double Delay)> group)
         {
@@ -398,4 +503,32 @@ public sealed class BoardLengths
                         $"{n.Name} is {Of(n):0.###} {unit}, {by:0.###} {unit} less than {longest.Name}, over {limit:0.###} {unit} ({rule})"));
         }
     }
+
+    // The nets, or pairs, that a rule wants alike.
+    internal readonly record struct MatchGroup(LengthFindingKind Kind, string Rule, PcbRuleConstraint.MatchedLength Constraint, IReadOnlyList<string> Members);
+
+    // Every group a matched length rule makes, of what is fully joined: nets, then pairs, then the two nets of each pair.
+    internal IReadOnlyList<MatchGroup> Matched()
+    {
+        var groups = new List<MatchGroup>();
+        var nets = _runs.Select(r => r.Key).Select(Net).Where(n => n.IsJoined && n.Length > Coord.Zero).OrderBy(n => n.Net, StringComparer.OrdinalIgnoreCase);
+        foreach (var group in nets.Select(n => (n.Net, Rule: RuleOf<PcbRuleConstraint.MatchedLength>(new(PcbScopeTest.Track, n.Net, 0))))
+                     .Where(n => n.Rule.Constraint is { BetweenNets: true }).GroupBy(n => n.Rule.Name!))
+            groups.Add(new MatchGroup(LengthFindingKind.Unmatched, group.Key, group.First().Rule.Constraint!, group.Select(n => n.Net).ToList()));
+        var pairs = JoinedPairs();
+        foreach (var group in pairs.Select(p => (p.Pair, Rule: RuleOf<PcbRuleConstraint.MatchedLength>(new(PcbScopeTest.Net, null, 0, Pair: p.Pair))))
+                     .Where(p => p.Rule.Constraint is { BetweenPairs: true }).GroupBy(p => p.Rule.Name!))
+            groups.Add(new MatchGroup(LengthFindingKind.UnmatchedPair, group.Key, group.First().Rule.Constraint!, group.Select(p => p.Pair).ToList()));
+        foreach (var p in pairs)
+            if (RuleOf<PcbRuleConstraint.MatchedLength>(new(PcbScopeTest.Track, p.Positive.Net, 0)) is var (name, rule) && rule is { WithinPairs: true })
+                groups.Add(new MatchGroup(LengthFindingKind.UnmatchedInPair, name!, rule, [p.Positive.Net, p.Negative.Net]));
+        return groups;
+    }
+
+    private List<PairLength> JoinedPairs() => _board.Board.DifferentialPairs.Select(Pair)
+        .Where(p => p.Positive is { IsJoined: true, Length: var l1 } && l1 > Coord.Zero && p.Negative is { IsJoined: true, Length: var l2 } && l2 > Coord.Zero)
+        .OrderBy(p => p.Pair, StringComparer.OrdinalIgnoreCase).ToList();
+
+    private (string? Name, TConstraint? Constraint) RuleOf<TConstraint>(BoardRules.Subject s) where TConstraint : PcbRuleConstraint =>
+        _rules.RuleFor<TConstraint>(s) is { } rule ? (rule.Name, (TConstraint)rule.Constraint) : (null, null);
 }

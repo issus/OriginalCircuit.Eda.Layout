@@ -87,6 +87,17 @@ internal sealed class LayoutBoard
         return points.ToArray();
     }
 
+    // Whether a track is on the board, far enough from its edge and out of its keepouts.
+    public bool HasRoomFor(CopperShape track)
+    {
+        var toEdge = Rules.EdgeClearance(track.Net, track.Layer, track.Kind) ?? 0;
+        if (Edge is { } edge && track.Lines.Any(l => !edge.Contains(l.A) || !edge.Contains(l.B))) return false;
+        foreach (var area in Cutouts.Append(Edge).OfType<CopperArea>())
+            if (area.GapToEdges(track, toEdge).Gap + 2 < toEdge) return false;
+        return !Cutouts.Any(c => c.Contains(track.Lines[0].A)) && !Keepouts.Any(k => k.Keepout.BlocksTracks && k.Keepout.Layers.Contains(track.Layer)
+            && (track.Lines.Any(l => k.Area.Contains(l.A) || k.Area.Contains(l.B)) || k.Area.GapToEdges(track, 0).Gap < -2));
+    }
+
     public string LayerName(int id) => Copper.FirstOrDefault(l => l.Id == id)?.Name ?? $"layer {id}";
 
     // An object in words: "U3 pin 12", "a via of GND".

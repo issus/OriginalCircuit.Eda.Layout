@@ -113,7 +113,27 @@ var usb = lengths.Pair(board.DifferentialPairs[0]);   // CoupledLength, Uncouple
 foreach (var f in lengths.Check()) Console.WriteLine(f.Message);
 ```
 
-`Check` holds the board against its length, matched length and differential pair rules, by length or by delay as each rule asks. Delays come from the board's impedance profiles; where a net has none they are estimated from the stackup and marked `IsDelayEstimated`. A net between two pads is measured from pad centre to pad centre. Vias add neither length nor delay.
+`Check` holds the board against its length, matched length and differential pair rules, by length or by delay as each rule asks. Delays come from the board's impedance profiles; where a net has none they are estimated from the stackup and marked `IsDelayEstimated`. A net between two pads is measured from pad centre to pad centre. `Length` and `Delay` leave vias out, as programs that match lengths do; `ViaDelay` and `PhysicalDelay` have them in, and `DeadEnds` is what leads nowhere.
+
+`lengths.Between(from, to)` measures from pad to pad along the copper, and through parts in series, such as the resistor between two chips.
+
+### Tuning
+
+```csharp
+var tuner = new LengthTuner(board, new TuningOptions { Corners = MeanderCorners.Rounded });
+var result = tuner.TuneToRules();                         // every matched length rule
+// or: tuner.MatchDelays(["DQ0", "DQ1", "DQ2"], tolerance: 2);
+// or: tuner.MatchLengths(["USB0", "USB1"], Coord.FromMm(0.1));   nets or differential pairs
+
+foreach (var n in result.Lengths.Where(n => n.Reason is not null)) Console.WriteLine($"{n.Name}: {n.After} of {n.Target}. {n.Reason}");
+result.Apply(board);                                      // then pour the zones again
+```
+
+- Meanders go beside the straight parts of a track, the longest first, as high as there is room for by the clearance rules, over as
+  many parts as it takes. What is short by more than the tolerance is brought to the middle of what the tolerance allows.
+- A differential pair is lengthened as one: both tracks keep their gap and gain the same. The two nets are evened out where one of
+  them runs alone first, then by low bows away from the other.
+- A net's own length rule is never exceeded. What could not be matched is listed with the reason.
 
 ## Building
 

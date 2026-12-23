@@ -156,6 +156,18 @@ internal sealed class TestBoard : IPcbDocument
         return pad;
     }
 
+    public sealed class Arc : IPcbArc
+    {
+        public CoordPoint Center { get; set; }
+        public Coord Radius { get; set; }
+        public double StartAngle { get; set; }
+        public double EndAngle { get; set; }
+        public Coord Width { get; set; }
+        public int Layer { get; init; }
+        public string? NetName { get; set; }
+        public CoordRect Bounds => CoordRect.FromCenterAndSize(Center, Radius * 2, Radius * 2);
+    }
+
     private sealed record Net(string Name) : IPcbNet;
     public sealed record Pair(string Name, string PositiveNetName, string NegativeNetName) : IPcbDifferentialPair;
     public sealed record Keepout(IReadOnlyList<CoordPoint> Outline, IReadOnlyList<int> Layers, bool BlocksTracks = true, bool BlocksVias = true, bool BlocksPours = true) : IPcbKeepout;
@@ -204,7 +216,8 @@ internal sealed class TestBoard : IPcbDocument
     public IReadOnlyList<IPcbPad> Pads => PadList;
     public IReadOnlyList<IPcbVia> Vias => ViaList;
     public IReadOnlyList<IPcbTrack> Tracks => TrackList;
-    public IReadOnlyList<IPcbArc> Arcs => [];
+    public List<Arc> ArcList { get; } = [];
+    public IReadOnlyList<IPcbArc> Arcs => ArcList;
     public IReadOnlyList<IPcbText> Texts => [];
     public IReadOnlyList<IPcbRegion> Regions => [];
     public CoordRect Bounds => CoordRect.Empty;
@@ -213,6 +226,13 @@ internal sealed class TestBoard : IPcbDocument
     {
         var copper = new List<PcbCopperShape>(Poured);
         foreach (var t in TrackList) copper.Add(new PcbCopperShape(t, PcbScopeTest.Track, t.Layer, t.NetName) { Lines = [(t.Start, t.End)], Radius = t.Width / 2 });
+        foreach (var a in ArcList)
+        {
+            var sweep = ((a.EndAngle - a.StartAngle) % 360 + 360) % 360;
+            var from = new CoordPoint(a.Center.X + a.Radius, a.Center.Y);
+            var points = Enumerable.Range(0, 19).Select(i => from.RotateAround(a.Center, a.StartAngle + sweep * i / 18)).ToList();
+            copper.Add(new PcbCopperShape(a, PcbScopeTest.Arc, a.Layer, a.NetName) { Lines = points.Zip(points.Skip(1)).ToList(), Radius = a.Width / 2, Tolerance = Coord.FromMm(a.Radius.ToMm() * (1 - Math.Cos(sweep / 36 * Math.PI / 180))) });
+        }
         foreach (var v in ViaList)
             foreach (var l in Layers) copper.Add(new PcbCopperShape(v, PcbScopeTest.Via, l.Id, v.NetName) { Lines = [(v.Location, v.Location)], Radius = v.Diameter / 2 });
         foreach (var p in PadList.Where(p => p.Size.X > Coord.Zero))
@@ -246,7 +266,13 @@ internal sealed class TestBoard : IPcbDocument
         return v;
     }
 
-    public IPcbArc CreateArc(CoordPoint center, Coord radius, double startAngle, double endAngle, Coord width, int layer, string? netName = null) => throw new NotSupportedException();
+    public IPcbArc CreateArc(CoordPoint center, Coord radius, double startAngle, double endAngle, Coord width, int layer, string? netName = null)
+    {
+        var a = new Arc { Center = center, Radius = radius, StartAngle = startAngle, EndAngle = endAngle, Width = width, Layer = layer, NetName = netName };
+        ArcList.Add(a);
+        return a;
+    }
+
     public void AddComponent(IPcbComponent component) => throw new NotSupportedException();
     public bool RemoveComponent(IPcbComponent component) => throw new NotSupportedException();
     public void AddPad(IPcbPad pad) => throw new NotSupportedException();
@@ -256,7 +282,7 @@ internal sealed class TestBoard : IPcbDocument
     public void AddTrack(IPcbTrack track) => throw new NotSupportedException();
     public bool RemoveTrack(IPcbTrack track) => TrackList.Remove((Track)track);
     public void AddArc(IPcbArc arc) => throw new NotSupportedException();
-    public bool RemoveArc(IPcbArc arc) => throw new NotSupportedException();
+    public bool RemoveArc(IPcbArc arc) => ArcList.Remove((Arc)arc);
     public void AddText(IPcbText text) => throw new NotSupportedException();
     public bool RemoveText(IPcbText text) => throw new NotSupportedException();
     public void AddRegion(IPcbRegion region) => throw new NotSupportedException();

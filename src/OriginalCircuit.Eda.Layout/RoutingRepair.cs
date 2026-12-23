@@ -160,7 +160,7 @@ public static class RoutingRepair
     private static double Size(CopperShape s) => Math.Max(s.MaxX - s.MinX, s.MaxY - s.MinY);
 
     // What of a net leads nowhere once some of it is gone.
-    private static List<object> Hanging(LayoutBoard layout, string net, Func<CopperShape, bool> mayGo, IReadOnlySet<object> gone)
+    internal static List<object> Hanging(LayoutBoard layout, string net, Func<CopperShape, bool> mayGo, IReadOnlySet<object> gone)
     {
         var left = layout.ByNet[net].Where(s => !s.IsBareHole && !gone.Contains(s.Source)).ToList();
         if (!left.Any(mayGo)) return [];
