@@ -283,7 +283,7 @@ public sealed partial class BoardRules
                 : IsNamedGround(net) && (poured.Contains(net) || pads.GetValueOrDefault(net) > 2) ? NetRole.Ground
                 // A voltage of 0 also stands for one that was never given, so it takes the name to tell a ground.
                 : First<PcbRuleConstraint.Supply>(new Subject(PcbScopeTest.Net, net, layer)) is { } supply ? supply.Voltage == 0 && IsNamedGround(net) ? NetRole.Ground : NetRole.Power
-                : First<PcbRuleConstraint.TrackWidth>(track) is { Impedance: not null } ? NetRole.Controlled
+                : First<PcbRuleConstraint.TrackWidth>(track) is { Impedance: not null } or { Profile: not null } ? NetRole.Controlled
                 : pads.GetValueOrDefault(net) > 2 && (poured.Contains(net) || IsNamedSupply(net)) ? NetRole.Power
                 : NetRole.Signal;
         }

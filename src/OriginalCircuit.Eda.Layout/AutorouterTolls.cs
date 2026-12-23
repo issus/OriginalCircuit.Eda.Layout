@@ -3,8 +3,8 @@ using OriginalCircuit.Eda.Models.Pcb;
 
 namespace OriginalCircuit.Eda.Layout;
 
-// Where tracks may go but had better not: areas the options make dearer, and places without supply copper beneath, for nets
-// whose impedance and return current depend on it.
+// Where tracks may go but had better not: areas the options make dearer, places between the pads of a part in the way of a fast
+// signal, and places without supply copper beneath, for nets whose impedance and return current depend on it.
 public sealed partial class Autorouter
 {
     private readonly Dictionary<(string Which, int Layer), float[]?> _tolls = new();
@@ -31,7 +31,8 @@ public sealed partial class Autorouter
         var poured = _board.ByNet[net].Any(s => s.Kind == PcbScopeTest.Zone);
         var cuts = Pours(layer).Where(p => !Same(p.Shape.Net, net)).ToList();
         var bare = Bare();
-        var which = $"{string.Join(",", areas)}{(overGaps ? "g" : "")}{(cuts.Count == 0 ? "" : poured ? $"c{net}" : "c")}{(bare is null ? "" : "b")}";
+        var under = UnderSeriesParts(layer);
+        var which = $"{string.Join(",", areas)}{(overGaps ? "g" : "")}{(cuts.Count == 0 ? "" : poured ? $"c{net}" : "c")}{(bare is null ? "" : "b")}{(under.Count == 0 ? "" : "s")}";
         if (!_tolls.TryGetValue((which, layer), out var tolls)) _tolls[(which, layer)] = tolls = which.Length == 0 ? null : Draw(areas, overGaps, cuts, layer);
         return _tollsOf[(net, layer)] = tolls;
 
@@ -54,11 +55,35 @@ public sealed partial class Autorouter
                 any = true;
                 for (var i = 0; i < map.Length; i++) map[i] = Math.Max(map[i], bare[i] * (bare[i] == BetweenGrounds ? 1 : _heed));
             }
+            foreach (var gap in under)
+                foreach (var cell in CellsIn(gap)) (any, map[cell]) = (true, Math.Max(map[cell], UnderPartCost));
             foreach (var (shape, cost) in cuts)
                 foreach (var area in shape.Areas)
                     foreach (var cell in CellsIn(area)) (any, map[cell]) = (true, Math.Max(map[cell], cost * _heed));
             return any ? map : null;
         }
+    }
+
+    private const float UnderPartCost = 6;
+    private readonly Dictionary<int, List<CopperArea>> _underParts = new();
+
+    // Between the two pads of each part on a surface that a fast signal goes through: another track there runs right beside it,
+    // and takes the ground from under it.
+    private List<CopperArea> UnderSeriesParts(int layer)
+    {
+        if (_underParts.TryGetValue(layer, out var known)) return known;
+        var gaps = new List<CopperArea>();
+        if (layer == _board.Copper[0].Id || layer == _board.Copper[^1].Id)
+            foreach (var part in _document.Components.Where(c => c.Pads.Count == 2 && c.Pads.All(p => p.Layer == layer) && c.Pads.Any(p => p.NetName is { } n && _rules.IsFast(n))))
+            {
+                Pt a = Pt.Of(part.Pads[0].Location), b = Pt.Of(part.Pads[1].Location);
+                var length = Distance(a, b);
+                if (length < 1) continue;
+                var half = part.Pads.Max(p => Math.Max(p.Size.X.ToRaw(), p.Size.Y.ToRaw())) / 2.0;
+                var side = new Pt(-(b.Y - a.Y), b.X - a.X) * (half / length);
+                gaps.Add(new CopperArea([a + side, b + side, b - side, a - side]));
+            }
+        return _underParts[layer] = gaps;
     }
 
     // What a net pays that others do not: areas that are for it, and copper to run along.

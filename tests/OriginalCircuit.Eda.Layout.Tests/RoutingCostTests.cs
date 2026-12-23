@@ -53,6 +53,27 @@ public class RoutingCostTests
         Assert.Empty(bottom.Vias);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Between_the_pads_of_a_part_a_fast_signal_goes_through_is_no_way_for_others(bool fast)
+    {
+        var b = new TestBoard(40, 30, 1);
+        var r = b.AddPart("R1", 20, 10);
+        b.AddPad(r, "CLK_IN", 0, -1.2);
+        b.AddPad(r, "CLK", 0, 1.2);
+        b.AddPad("CLK_IN", 20, 5);
+        b.AddPad("CLK", 20, 15);
+        b.AddPad("A", 5, 10);
+        b.AddPad("A", 35, 10);
+        if (fast) b.Rules.Insert(0, new PcbDesignRule("50R", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.2))) { Impedance = 50 }, new PcbRuleScope.Test(PcbScopeTest.Net, "CLK")));
+        Assert.Equal(fast, new BoardRules(b).IsFast("CLK_IN"));
+        var result = new Autorouter(b).Route();
+        // On one layer there is no other way past the clock but round its far ends: only for a fast one is that worth it.
+        Assert.Equal(!fast, Within(result, "A", 19, 9.4, 21, 10.6) > 1);
+        Assert.True(result.IsComplete);
+    }
+
     [Fact]
     public void What_leads_to_a_controlled_net_through_a_series_part_is_fast_too()
     {
