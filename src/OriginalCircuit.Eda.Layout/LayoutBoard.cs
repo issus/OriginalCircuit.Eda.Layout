@@ -106,6 +106,10 @@ internal sealed class LayoutBoard
     // From where on copper counts as wide.
     public const double Wide = 1.5 * Millimetre;
 
+    // What on a net with wide copper is to be joined as widely: areas, and pads as large as a screw's or a power transistor's. Smaller
+    // ones, as of a gate or a divider, may well have a thin track.
+    public static bool IsLarge(CopperShape s) => s.Kind is PcbScopeTest.Fill or PcbScopeTest.Region || s.Source is IPcbPad && Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) >= 2.5 * Millimetre;
+
     public string LayerName(int id) => Copper.FirstOrDefault(l => l.Id == id)?.Name ?? $"layer {id}";
 
     // An object in words: "U3 pin 12", "a via of GND".

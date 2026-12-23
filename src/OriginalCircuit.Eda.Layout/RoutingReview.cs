@@ -194,16 +194,13 @@ public sealed class RoutingReview
         {
             if (_board.WideCopper(net.Key) is not (>= LayoutBoard.Wide and var wide)) continue;
             bool IsThin(CopperShape s) => s.Kind is PcbScopeTest.Track or PcbScopeTest.Arc && s.Radius * 2 < wide / 4;
-            bool IsLarge(CopperShape s) => s.Kind is PcbScopeTest.Fill or PcbScopeTest.Region || s.Source is IPcbPad && Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) >= LargePad * LayoutBoard.Millimetre;
-            int Pieces(Func<CopperShape, bool>? without) => BoardConnectivity.Islands(_board, net.Key, [], without: without).Count(i => i.Any(IsLarge));
+            int Pieces(Func<CopperShape, bool>? without) => BoardConnectivity.Islands(_board, net.Key, [], without: without).Count(i => i.Any(LayoutBoard.IsLarge));
             if (Pieces(IsThin) is var apart && apart <= Pieces(null)) continue;
             var thin = net.Where(IsThin).Sum(s => s.Lines.Sum(l => NetGraph.Length(l.A, l.B))) / LayoutBoard.Millimetre;
             found.Add((net.Key, thin, $"{net.Key} has copper {F(wide / LayoutBoard.Millimetre)} mm wide, in {apart} pieces joined by {F(thin)} mm of track down to {net.Where(IsThin).Min(s => s.Radius * 2) / LayoutBoard.Millimetre:0.##} mm wide"));
         }
         Add(RoutingFlaw.Bottleneck, found);
     }
-
-    private const double LargePad = 2.5;     // in millimetres; smaller ones, as of a gate or a divider, may well have a thin track
 
     /// <summary>The review in words: how much of each kind, then the worst of it.</summary>
     /// <param name="each">How many of a kind to list.</param>

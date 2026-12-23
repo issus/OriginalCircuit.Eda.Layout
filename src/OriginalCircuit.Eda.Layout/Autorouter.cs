@@ -39,6 +39,7 @@ public sealed partial class Autorouter
         public List<object>? Originals { get; init; }   // when it was on the board already: the tracks and vias it is
         public Pt[]? Ends { get; init; }   // of a pair's side-by-side part: the only places to join it at
         public double Coupled { get; set; }   // how much of it runs beside the other of its pair
+        public bool IsTrunk { get; set; }     // whether it joins large pieces of a net that carries much, and is as wide as there is room for
     }
 
     // A net to route, with what its rules say.
@@ -149,8 +150,7 @@ public sealed partial class Autorouter
         }
         // Layers for supplies are for supplies, unless they are all there is.
         if (asked?.Layers is null && _options.Layers is null && !isSupply && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
-        // Wide copper drawn for a net asks for as much of its tracks as there is room for.
-        var asWide = _board.WideCopper(net) is >= LayoutBoard.Wide and var copper ? copper : isSupply ? _options.SupplyWidth.ToRaw() : 0;
+        var asWide = isSupply ? _options.SupplyWidth.ToRaw() : 0;
         var via = _rules.ViaSize(net);
         var (diameter, hole) = (via?.Diameter.Preferred ?? _options.DefaultViaDiameter, via?.Hole.Preferred ?? _options.DefaultViaHole);
         if (_rules.AnnularRing(net) is { } ring && hole + ring * 2 > diameter)
@@ -206,7 +206,15 @@ public sealed partial class Autorouter
         // Pairs first, since they need the most room, and what else is fast; then short nets, which have the fewest ways to go.
         List<NetPlan> Sorted(IEnumerable<NetPlan> nets) => nets.Select(n => n.Pair?.P ?? n).Distinct()
             .OrderBy(n => n.Pair is { } two ? Math.Min(two.P.Turn, two.N.Turn) : n.Turn).ThenBy(n => n.Pair is null).ThenBy(n => !n.IsFast).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
-        if (!_options.Bands) Negotiate(1);
+        foreach (var net in work.OrderBy(n => n.Order)) LayTrunks(net);
+        var laid = work.SelectMany(n => n.Routes).ToList();
+        _trunksStay = true;
+        if (!_options.Bands)
+        {
+            Negotiate(0.7);
+            _trunksStay = false;
+            Negotiate(1);
+        }
         else
         {
             var fresh = _history.ToDictionary(h => h.Key, h => (float[])h.Value.Clone());
@@ -233,7 +241,7 @@ public sealed partial class Autorouter
                     Negotiate(part);
                     best = Better(best);
                 }
-                _settled = [];
+                (_settled, _trunksStay) = ([], false);
             }
             // For many, bands that push each other out one at a time get nowhere: all of it is done again on the grid, where everything
             // can be in everything's way at first and prices settle who gives way.
@@ -241,8 +249,8 @@ public sealed partial class Autorouter
             {
                 foreach (var net in work)
                 {
-                    foreach (var r in net.Routes.Except(lifted).ToList()) Remove(r);
-                    foreach (var r in lifted.Where(r => ReferenceEquals(r.Net, net)).Except(net.Routes).ToList()) Add(r);
+                    foreach (var r in net.Routes.Except(laid).ToList()) Remove(r);
+                    foreach (var r in laid.Where(r => ReferenceEquals(r.Net, net)).Except(net.Routes).ToList()) Add(r);
                     FindIslands(net);
                 }
                 foreach (var (layer, was) in fresh) _history[layer] = was;
@@ -293,7 +301,7 @@ public sealed partial class Autorouter
         {
             var late = Until(1.2);
             _keepAll = true;
-            foreach (var (route, _) in work.Where(n => n.Pair is null && n.Bus is null).SelectMany(n => n.Routes).Where(r => r.Originals is null).Select(r => (Route: r, Cost(r).Tolls))
+            foreach (var (route, _) in work.Where(n => n.Pair is null && n.Bus is null).SelectMany(n => n.Routes).Where(r => r is { Originals: null, IsTrunk: false }).Select(r => (Route: r, Cost(r).Tolls))
                          .Where(r => r.Tolls > WorthAnother * LayoutBoard.Millimetre).OrderByDescending(r => r.Tolls).ToList())
             {
                 if (late()) break;
@@ -768,7 +776,7 @@ public sealed partial class Autorouter
                 var routed = ReferenceEquals(index, _routed) && !_keepAll;
                 foreach (var s in index.Near(layer, x0 - reach, y0 - reach, x1 + reach, y1 + reach))
                 {
-                    var soft = routed && (_settled.Count == 0 || s.Net is null || !_settled.Contains(s.Net));
+                    var soft = routed && !Stays(s);
                     var own = pair is null && Same(s.Net, net.Net);
                     if (s.Kind == PcbScopeTest.Zone && !_options.KeepClearOfZones) continue;
                     if (own && !s.IsBareHole)
@@ -793,7 +801,7 @@ public sealed partial class Autorouter
                 _search.MarkVia(GridSearch.Hard, [(Pt.Of(h.Start), Pt.Of(h.End))], [], holeRadius + h.Diameter.ToRaw() / 2.0 + betweenHoles - 1);
         foreach (var s in _routed.Near(_board.Signal[0], x0 - reach, y0 - reach, x1 + reach, y1 + reach))
             if (s.Source is RoutedVia v)
-                _search.MarkVia(_keepAll || _settled.Contains(s.Net!) || Same(s.Net, net.Net) || pair is not null && Same(s.Net, pair.N.Net) ? GridSearch.Hard : GridSearch.Soft, s.Lines, [], holeRadius + v.HoleSize.ToRaw() / 2.0 + betweenHoles - 1);
+                _search.MarkVia(_keepAll || Stays(s) || Same(s.Net, net.Net) || pair is not null && Same(s.Net, pair.N.Net) ? GridSearch.Hard : GridSearch.Soft, s.Lines, [], holeRadius + v.HoleSize.ToRaw() / 2.0 + betweenHoles - 1);
     }
 
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -946,7 +954,7 @@ public sealed partial class Autorouter
         var owner = new Dictionary<CopperShape, Wiring>(ReferenceEqualityComparer.Instance);
         var all = _nets.Values.SelectMany(n => n.Routes).ToList();
         foreach (var r in all) foreach (var s in r.Shapes) owner[s] = r;
-        foreach (var r in all)
+        foreach (var r in all.Where(r => !(_trunksStay && r.IsTrunk)))
             foreach (var s in r.Shapes)
                 foreach (var other in _routed.Near(s, _rules.LargestClearance))
                 {
@@ -1026,7 +1034,7 @@ public sealed partial class Autorouter
             foreach (var run in route.Runs)
             {
                 var slot = Array.IndexOf(net.Layers, run.Layer);
-                var wide = slot < 0 ? 0 : net.Wished?[slot] ?? net.Widths[slot];
+                var wide = slot < 0 ? 0 : route.IsTrunk ? TrunkWidth(net, run.Layer) : net.Wished?[slot] ?? net.Widths[slot];
                 if (run.Width >= wide - 1) { runs.Add(run); continue; }
                 var pieces = run.Points.Zip(run.Points.Skip(1)).Select(s => (A: s.First, B: s.Second, run.Width)).ToList();
                 for (var width = wide; width >= wide - 1 || width > 1.4 * run.Width; width /= 2)

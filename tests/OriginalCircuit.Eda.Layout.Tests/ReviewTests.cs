@@ -142,6 +142,28 @@ public class ReviewTests
     }
 
     [Fact]
+    public void What_joins_wide_copper_goes_straight_and_signals_go_round_it()
+    {
+        // A signal across the way between the two areas, that would be the shorter one and first in line.
+        var board = Mains();
+        board.Rules.RemoveAll(r => r.Name == "Width");
+        board.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(5))), new PcbRuleScope.All()));
+        board.AddPad("A", 30, 6);
+        board.AddPad("A", 30, 14);
+        board.AddPad("L", 30, 2, 0.5, 0.5);
+
+        var result = new Autorouter(board).Route();
+        result.Apply(board);
+
+        Assert.True(result.IsComplete);
+        Assert.Empty(RoutingReview.Of(board).Remarks);
+        var trunk = result.Tracks.Where(t => t.NetName == "L" && t.Width > Mm(1)).ToList();
+        Assert.InRange(trunk.Sum(t => double.Hypot((t.End.X - t.Start.X).ToMm(), (t.End.Y - t.Start.Y).ToMm())), 28, 36);
+        Assert.Contains(result.Tracks, t => t.NetName == "L" && t.Width == Mm(0.2));      // the small pad's
+        Assert.Equal(2, result.Vias.Count(v => v.NetName == "A"));
+    }
+
+    [Fact]
     public void Signals_of_a_bus_all_over_the_layers_are_a_spread_group()
     {
         var board = Grounded(Board(6), 2, 5);

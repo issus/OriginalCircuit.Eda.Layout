@@ -359,7 +359,7 @@ public sealed partial class Autorouter
             var laid = new List<(NetPlan Plan, Wiring Wiring, List<Strand> Strands)>();
             var index = new ShapeIndex(LayoutBoard.Millimetre);
             foreach (var plan in plans)
-                foreach (var wiring in plan.Routes.Where(r => (relay || r.Originals is not null) && !stuck.Contains(r)).ToList())
+                foreach (var wiring in plan.Routes.Where(r => (relay || r.Originals is not null) && !r.IsTrunk && !stuck.Contains(r)).ToList())
                 {
                     if (Strands(wiring) is { } strands && !wiring.Shapes.Any(s => s.Kind == PcbScopeTest.Track && index.Near(s, 0).Any(o => CopperShape.SegmentDistance(s.Lines[0].A, s.Lines[0].B, o.Lines[0].A, o.Lines[0].B).D < 1)))
                     {
