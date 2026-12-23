@@ -107,6 +107,13 @@ public sealed record RoutingOptions
     public Coord SupplyWidth { get; init; } = Coord.FromMm(0.5);
 
     /// <summary>
+    /// The currents of nets in amperes, where they are known; null, or a null answer, for the others. What joins large pads and copper of
+    /// such a net is made as wide as its current asks, as far as there is room; what leads to its other pads no wider than four times
+    /// <see cref="SupplyWidth"/>. Areas carry large currents better: see <see cref="PowerPlan"/>.
+    /// </summary>
+    public Func<string, double?>? Amperes { get; init; }
+
+    /// <summary>
     /// For <see cref="Autorouter.RouteAndPour"/>: whether to lead the pads of grounds and supplies down to their copper on other layers
     /// before anything else, as <see cref="FanOut.Supplies"/> does. Only of the nets that are routed.
     /// </summary>

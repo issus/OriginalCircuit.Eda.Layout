@@ -136,7 +136,7 @@ public sealed class BoardEdits
                 {
                     case "edits": break;
                     case "currents" when p.Value.ValueKind == JsonValueKind.Object && p.Value.EnumerateObject().All(c => c.Value.ValueKind == JsonValueKind.Number):
-                        result.Report = new ReportOptions { Currents = p.Value.EnumerateObject().ToDictionary(c => c.Name, c => c.Value.GetDouble()) };
+                        result.Report = new ReportOptions { Currents = p.Value.EnumerateObject().ToDictionary(c => c.Name, c => c.Value.GetDouble(), StringComparer.OrdinalIgnoreCase) };
                         break;
                     case "layerUses" when p.Value.ValueKind == JsonValueKind.Object: result._uses = root; break;
                     case "pour" when p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False: result._pour = p.Value.GetBoolean(); break;
@@ -170,10 +170,11 @@ public sealed class BoardEdits
     /// <param name="intent">What the schematics tell, for "place", "power" and "route"; null when there are none.</param>
     /// <param name="cancellationToken">Stops the work.</param>
     /// <returns>What was done, and what it made better and worse.</returns>
-    /// <exception cref="EditException">The list tells what a layer is for that the board does not have.</exception>
+    /// <exception cref="EditException">The list tells what a layer is for, or what a net carries, that the board does not have.</exception>
     public EditRun Run(IPcbDocument board, Action<IReadOnlyList<IPcbZone>>? pour = null, DesignIntent? intent = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(board);
+        if (Report.WrongCurrent(board) is { } wrong) throw new EditException(wrong);
         var before = BoardReport.Of(board, Report);
         var runner = new EditRunner(board, pour, intent, Report.Currents, _uses is { } told ? new EditArguments(told, board).LayerUses("layerUses") : null, cancellationToken);
         var done = new List<EditOutcome>();

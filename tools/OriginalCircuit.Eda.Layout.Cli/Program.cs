@@ -77,6 +77,7 @@ static async Task<int> Check(Arguments a)
     var options = new ReportOptions { Currents = a.Currents() };
     var file = await BoardFile.Open(a.Files[0]);
     foreach (var p in file.Problems) Console.Error.WriteLine(p);
+    if (options.WrongCurrent(file.Board) is { } wrong) throw new UsageException(wrong);
     var report = BoardReport.Of(file.Board, options);
     if (a.Value("against") is not { } earlier) return Say(a.Json ? Json.Of(Json.Report(report)) : report.ToText(a.Each), report.Errors > 0 ? 1 : 0);
     var change = BoardComparison.Between(BoardReport.Of((await BoardFile.Open(earlier)).Board, options), report);

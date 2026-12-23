@@ -56,16 +56,17 @@ public sealed partial class Autorouter
     // Does something while these nets have only the layers planned for them.
     private void OnPlannedLayers(List<NetPlan> nets, Action work)
     {
-        var had = nets.Select(n => (Net: n, n.Layers, n.Widths, n.MinWidths, n.Wished)).ToList();
+        var had = nets.Select(n => (Net: n, n.Layers, n.Widths, n.MinWidths, n.Wished, n.Needed)).ToList();
         foreach (var net in nets)
         {
             var on = _planned[net.Net];
             var keep = Enumerable.Range(0, net.Layers.Length).Where(i => on.Contains(net.Layers[i])).ToArray();
             double[] Of(double[] all) => keep.Select(i => all[i]).ToArray();
             (net.Layers, net.Widths, net.MinWidths, net.Wished) = (keep.Select(i => net.Layers[i]).ToArray(), Of(net.Widths), Of(net.MinWidths), net.Wished is { } w ? Of(w) : null);
+            net.Needed = net.Needed is { } needed ? Of(needed) : null;
         }
         work();
-        foreach (var (net, layers, widths, least, wished) in had) (net.Layers, net.Widths, net.MinWidths, net.Wished) = (layers, widths, least, wished);
+        foreach (var (net, layers, widths, least, wished, needed) in had) (net.Layers, net.Widths, net.MinWidths, net.Wished, net.Needed) = (layers, widths, least, wished, needed);
     }
 
     private float OnPlan(NetPlan net, int layer) => net.Bus is null && _planned.TryGetValue(net.Net, out var on) && !on.Contains(layer) ? OffPlan : 1;

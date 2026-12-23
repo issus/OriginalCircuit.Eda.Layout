@@ -101,6 +101,19 @@ public sealed record ReportOptions
 {
     /// <summary>The currents to check, in amperes, by net.</summary>
     public IReadOnlyDictionary<string, double> Currents { get; init; } = new Dictionary<string, double>();
+
+    /// <summary>What is wrong with <see cref="Currents"/> on a board: a net that no part there is on, or no current at all.</summary>
+    /// <param name="board">The board.</param>
+    /// <returns>It in words; null when they can be checked.</returns>
+    public string? WrongCurrent(IPcbDocument board)
+    {
+        foreach (var (net, amperes) in Currents)
+        {
+            if (amperes is not > 0) return $"A current is to be more than nothing, and that of {net} is {amperes.ToString(System.Globalization.CultureInfo.InvariantCulture)} A";
+            if (!board.Components.Any(c => c.Pads.Any(p => string.Equals(p.NetName, net, StringComparison.OrdinalIgnoreCase)))) return $"No part has a pad on {net}, so its current cannot be checked";
+        }
+        return null;
+    }
 }
 
 /// <summary>

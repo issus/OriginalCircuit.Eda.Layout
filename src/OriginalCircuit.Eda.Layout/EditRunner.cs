@@ -39,6 +39,8 @@ internal sealed class EditRunner
 
     private BoardPlacement Placement => _placement ??= new BoardPlacement(_board);
     private Probe Room => _probe ??= new Probe(_board);
+    private double? Current(string net) => _amperes.TryGetValue(net, out var amperes) ? amperes : null;
+
     private void Changed() => (_placement, _probe) = (null, null);
 
     // Parts.
@@ -388,7 +390,7 @@ internal sealed class EditRunner
         var usual = new PowerPlanOptions();
         var plan = PowerPlan.Make(_board, usual with
         {
-            Intent = _intent, LayerUses = _uses, Nets = only is null ? null : only.Contains, Width = a.MmOr("width") ?? usual.Width, Flood = a.Flag("flood", true), Amperes = n => _amperes.TryGetValue(n, out var amperes) ? amperes : null,
+            Intent = _intent, LayerUses = _uses, Nets = only is null ? null : only.Contains, Width = a.MmOr("width") ?? usual.Width, Flood = a.Flag("flood", true), Amperes = Current,
         });
         plan.Apply(_board);
         _keepOff = plan.KeepOff;
@@ -411,7 +413,7 @@ internal sealed class EditRunner
     private string Routed(RoutingOptions options, int rounds)
     {
         var inPads = InPads();
-        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Areas = [.. options.Areas, .. _keepOff] }, rounds, null, _cancellation);
+        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Amperes = Current, Areas = [.. options.Areas, .. _keepOff] }, rounds, null, _cancellation);
         Changed();
         if (InPads() - inPads is > 0 and var more) Notes.Add($"{more} of the vias stand in surface pads: those have to be filled and capped, which the board's maker has to be told");
         if (results.Count == 0) return "nothing could be routed";

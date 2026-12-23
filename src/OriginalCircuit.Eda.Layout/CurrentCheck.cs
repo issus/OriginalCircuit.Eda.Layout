@@ -102,6 +102,10 @@ public static class CurrentCheck
     internal static double WidthFor(LayoutBoard board, double amperes, int layer, CurrentOptions options) =>
         Math.Pow(amperes / Factor(IsOutside(board, layer), options), 1 / 0.725) / SquareMils / Thickness(board, layer, options) * LayoutBoard.Millimetre;
 
+    // What a track of a width in raw units carries, in amperes.
+    internal static double TrackCarries(LayoutBoard board, double width, int layer, CurrentOptions options) =>
+        Factor(IsOutside(board, layer), options) * Math.Pow(width / LayoutBoard.Millimetre * Thickness(board, layer, options) * SquareMils, 0.725);
+
     // What a via carries, in amperes.
     internal static double ViaCarries(Coord hole, CurrentOptions options)
     {
@@ -171,7 +175,7 @@ public static class CurrentCheck
         private bool IsOutside(int layer) => CurrentCheck.IsOutside(_board, layer);
 
         // What a track carries, and how wide one has to be.
-        private double Carries(double width, int layer) => Factor(IsOutside(layer)) * Math.Pow(width / LayoutBoard.Millimetre * Thickness(layer) * SquareMils, 0.725);
+        private double Carries(double width, int layer) => TrackCarries(_board, width, layer, _options);
 
         private double WidthFor(double amperes, int layer) => CurrentCheck.WidthFor(_board, amperes, layer, _options);
 

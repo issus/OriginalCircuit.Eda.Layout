@@ -8,6 +8,92 @@ namespace OriginalCircuit.Eda.Layout.Tests;
 
 public class PowerTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData(5.0)]
+    public void A_net_known_to_carry_much_gets_tracks_to_match_between_its_large_pads(double? amperes)
+    {
+        var b = new TestBoard(60, 40);
+        b.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.TrackWidth);
+        b.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.1), Mm(0.2), Mm(5))), new PcbRuleScope.All()));
+        b.AddPad(b.AddPart("J1", 5, 20), "OUT", 0, 0, 4, 4, 1.5);
+        b.AddPad(b.AddPart("J2", 50, 20), "OUT", 0, 0, 4, 4, 1.5);
+        b.AddPad(b.AddPart("R1", 30, 28), "OUT", 0, 0, 0.5, 0.5);      // only to be told how high it is
+        b.AddPad("OTHER", 27, 5); b.AddPad("OTHER", 27, 35);
+        var run = BoardEdits.Parse("{" + (amperes is null ? "" : $"\"currents\": {{\"OUT\": {amperes}}}, ") + "\"edits\": [{\"do\": \"route\"}]}").Run(b);
+        Assert.True(run.IsComplete, run.ToText());
+        Assert.Empty(ClearanceCheck.Run(b));
+        Assert.Single(BoardConnectivity.Find(b)["OUT"]);
+        Assert.Equal(amperes is not null, b.TrackList.Where(t => t.NetName == "OUT").Max(t => t.Width) > Mm(2));
+        Assert.All(b.TrackList.Where(t => t.NetName == "OTHER"), t => Assert.Equal(Mm(0.2), t.Width));
+        if (amperes is null) return;
+        // All the way, whatever else crosses it.
+        Assert.True(b.TrackList.Where(t => t.NetName == "OUT" && t.Width > Mm(2)).Sum(t => double.Hypot((t.End.X - t.Start.X).ToMm(), (t.End.Y - t.Start.Y).ToMm())) > 38, run.ToText());
+        Assert.All(CurrentCheck.Run(b, "OUT", 5, b.PadList[0..1], b.PadList[1..2]), p => Assert.True(p.IsEnough, p.Capacity.ToString()));
+    }
+
+    [Theory]
+    [InlineData(false, 0.3)]      // the least that carries it
+    [InlineData(true, 0.2)]       // no room for any larger
+    public void A_via_too_thin_for_a_known_current_gets_a_larger_hole_where_there_is_room(bool crowded, double expected)
+    {
+        var b = new TestBoard(30, 20);
+        b.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.TrackWidth or PcbRuleConstraint.ViaSize);
+        b.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.1), Mm(0.2), Mm(5))), new PcbRuleScope.All()));
+        b.Rules.Add(new PcbDesignRule("Vias", new PcbRuleConstraint.ViaSize(new PcbValueRange(Mm(0.4), Mm(0.4), Mm(1)), new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.6))), new PcbRuleScope.All()));
+        b.AddPad(b.AddPart("J1", 5, 10), "OUT", 0, 0, 1, 1);
+        b.AddPad(b.AddPart("J2", 25, 10), "OUT", 0, 0, 1, 1);
+        // Nothing but a via gets it over this and back.
+        b.CreateTrack(P(15, 0.5), P(15, 19.5), Mm(0.2), 1, "WALL");
+        void Route(double? amperes) => Autorouter.RouteAndPour(b, () => { }, new RoutingOptions { Nets = ["OUT"], Amperes = n => n == "OUT" ? amperes : null });
+        if (crowded)
+        {
+            // Where the vias go when nobody tells of a current, with others as near them as may be.
+            Route(null);
+            foreach (var v in b.ViaList.ToList()) { b.CreateVia(v.Location + new CoordPoint(Mm(0), Mm(0.605)), Mm(0.4), Mm(0.2), 1, 32, "NEAR"); }
+            Assert.NotEmpty(b.ViaList);
+            foreach (var t in b.TrackList.Where(t => t.NetName == "OUT").ToList()) b.RemoveTrack(t);
+            foreach (var v in b.ViaList.Where(v => v.NetName == "OUT").ToList()) b.RemoveVia(v);
+        }
+        Route(1.4);
+        Assert.Single(BoardConnectivity.Find(b)["OUT"]);
+        Assert.Empty(ClearanceCheck.Run(b));
+        var vias = b.ViaList.Where(v => v.NetName == "OUT").ToList();
+        Assert.NotEmpty(vias);
+        if (!crowded) Assert.All(vias, v => Assert.Equal((Mm(expected), Mm(expected + 0.2)), (v.HoleSize, v.Diameter)));
+    }
+
+    [Fact]
+    public void Where_one_via_does_not_carry_what_the_track_does_others_stand_beside_it_within_the_track()
+    {
+        var b = new TestBoard(40, 30);
+        b.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.TrackWidth or PcbRuleConstraint.ViaSize);
+        b.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.1), Mm(0.2), Mm(5))), new PcbRuleScope.All()));
+        b.Rules.Add(new PcbDesignRule("Vias", new PcbRuleConstraint.ViaSize(new PcbValueRange(Mm(0.45), Mm(0.45), Mm(1)), new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.6))), new PcbRuleScope.All()));
+        b.AddPad(b.AddPart("J1", 5, 15), "OUT", 0, 0, 2, 2);
+        b.AddPad(b.AddPart("J2", 35, 15), "OUT", 0, 0, 2, 2);
+        b.CreateTrack(P(20, 0.5), P(20, 29.5), Mm(0.2), 1, "WALL");
+        Autorouter.RouteAndPour(b, () => { }, new RoutingOptions { Amperes = n => n == "OUT" ? 3.5 : null });
+        Assert.Empty(ClearanceCheck.Run(b));
+        var tracks = b.TrackList.Where(t => t.NetName == "OUT").ToList();
+        var vias = b.ViaList.Where(v => v.NetName == "OUT").ToList();
+        // That takes four of these at each end, and those are where the track is.
+        Assert.InRange(vias.Count, 7, 10);
+        Assert.All(vias, v => Assert.Contains(tracks, t => t.Layer == 2 && CopperShape.SegmentDistance(Pt.Of(v.Location), Pt.Of(v.Location), Pt.Of(t.Start), Pt.Of(t.End)).D + v.Diameter.ToRaw() / 2.0 <= t.Width.ToRaw() / 2.0 + 10));
+        Assert.All(CurrentCheck.Run(b, "OUT", 3.5), p => Assert.True(p.IsEnough, $"{p.Capacity} A: {string.Join("; ", p.Limits.Select(l => l.Description))}"));
+    }
+
+    [Theory]
+    [InlineData("NONE", 1, "NONE")]
+    [InlineData("OUT", 0, "more than nothing")]
+    public void A_current_that_cannot_be_checked_is_told_before_anything_is_done(string net, double amperes, string expected)
+    {
+        var b = new TestBoard(20, 20);
+        b.AddPad(b.AddPart("J1", 5, 10), "OUT", 0, 0, 1, 1);
+        var edits = BoardEdits.Parse($"{{\"currents\": {{\"{net}\": {amperes}}}, \"edits\": []}}");
+        Assert.Contains(expected, Assert.Throws<EditException>(() => edits.Run(b)).Message);
+    }
+
     [Fact]
     public void A_thermal_pad_is_filled_with_vias_and_refusals_are_explained()
     {

@@ -25,6 +25,9 @@ public sealed record FanOutOptions
     /// <summary>How wide to make the tracks of supplies, as far as their pads and rules allow.</summary>
     public Coord SupplyWidth { get; init; } = Coord.FromMm(0.5);
 
+    /// <summary>The currents of nets in amperes, where they are known: a large pad of such a net gets a via that carries it, where there is room for one.</summary>
+    public Func<string, double?>? Amperes { get; init; }
+
     /// <summary>
     /// How many vias' widths across a supply's pad has to be to get vias all over it, for its current and its heat, in place of one
     /// beside it. That is for <see cref="FanOut.Supplies"/>.
@@ -195,7 +198,16 @@ public static class FanOut
 
             string? Lead(IPcbPad pad, CopperShape shape, Pt at, string net)
             {
-                var (diameter, hole) = layout.Rules.ViaToUse(net);
+                var usual = layout.Rules.ViaToUse(net);
+                // Small ones, as of a ball grid, have only their share of it.
+                if (options.Amperes?.Invoke(net) is > 0 and var amperes && Math.Min(shape.MaxX - shape.MinX, shape.MaxY - shape.MinY) >= 2 * usual.Diameter.ToRaw()
+                    && Autorouter.ViaFor(layout.Rules, net, amperes, usual) is { } large && LeadBy(pad, shape, at, net, large) is null) return null;
+                return LeadBy(pad, shape, at, net, usual);
+            }
+
+            string? LeadBy(IPcbPad pad, CopperShape shape, Pt at, string net, (Coord Diameter, Coord Hole) size)
+            {
+                var (diameter, hole) = size;
                 var rule = layout.Rules.TrackWidth(net, shape.Layer);
                 double w = shape.MaxX - shape.MinX, h = shape.MaxY - shape.MinY;
                 // No wider than the pad.
