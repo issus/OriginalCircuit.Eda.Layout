@@ -25,8 +25,8 @@ public static partial class LayerUses
 {
     /// <summary>
     /// Tells what each copper layer is given to. In this order: what is told, a plane's net, the layer's name (such as L2-GND,
-    /// PWR, L3-HS), and a ground poured over most of an inner layer that has no other net's tracks. Any other layer is for signals, and
-    /// so are the two outer ones unless told otherwise, as parts are on them.
+    /// PWR, L3-HS, L4-GATES), and a net poured over most of an inner layer that has no other's tracks. Any other layer is for signals,
+    /// and so are the two outer ones unless told otherwise, as parts are on them.
     /// </summary>
     /// <param name="board">The board.</param>
     /// <param name="told">What some layers are for, by id; null for nothing.</param>
@@ -43,13 +43,15 @@ public static partial class LayerUses
             uses[layer.Id] = told is not null && told.TryGetValue(layer.Id, out var use) ? use
                 : layer.Kind == PcbLayerKind.Plane ? layer.PlaneNet is { } net && BoardRules.IsNamedGround(net) ? LayerUse.Ground : LayerUse.Power
                 : i == 0 || i == copper.Count - 1 ? LayerUse.Signal
-                : Named(layer.Name) ?? (IsGround(layer.Id) ? LayerUse.Ground : LayerUse.Signal);
+                : Named(layer.Name) ?? Filled(layer.Id);
         }
         return uses;
 
-        bool IsGround(int id) => whole > 0
-            && board.Zones.Where(z => z.Layers.Contains(id) && z.NetName is { } n && BoardRules.IsNamedGround(n)).Sum(z => Size(LayoutBoard.Flatten(z.Outline))) > whole / 2
-            && !board.Tracks.Any(t => t.Layer == id && t.NetName is { } n && !BoardRules.IsNamedGround(n));
+        // By the one net whose zones take most of it, if there is one.
+        LayerUse Filled(int id) => whole > 0 && board.Zones.Where(z => z.Layers.Contains(id) && z.NetName is not null).GroupBy(z => z.NetName!, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(g => g.Sum(z => Size(LayoutBoard.Flatten(z.Outline))) > whole / 2)?.Key is { } net
+            && !board.Tracks.Any(t => t.Layer == id && t.NetName is { } n && !string.Equals(n, net, StringComparison.OrdinalIgnoreCase))
+                ? BoardRules.IsNamedGround(net) ? LayerUse.Ground : LayerUse.Power : LayerUse.Signal;
     }
 
     /// <summary>
@@ -87,7 +89,8 @@ public static partial class LayerUses
         GroundName().IsMatch(name) ? LayerUse.Ground
         : PowerName().IsMatch(name) ? LayerUse.Power
         : HighSpeedName().IsMatch(name) ? LayerUse.HighSpeed
-        : SignalName().IsMatch(name) ? LayerUse.Signal : null;
+        // Any other name that somebody gave it tells that it is for something of the kind.
+        : SignalName().IsMatch(name) || CommonName().Replace(name, "").Any(char.IsLetter) ? LayerUse.Signal : null;
 
     internal static double Size(Pt[] points)
     {
@@ -105,6 +108,9 @@ public static partial class LayerUses
     [GeneratedRegex(@"(?<![A-Za-z])(HS|HIGH[ _-]?SPEED|RF|DDR)(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex HighSpeedName();
 
-    [GeneratedRegex(@"(?<![A-Za-z])(LS|SIG|SIGNALS?)(?![A-Za-z])", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![A-Za-z])(L(?=[ _-]?\d)|LAYER|MID|INNER|INTERNAL|INT|IN|CU|COPPER|SIGNAL|PLANE|ART(WORK)?)(?![A-Za-z])", RegexOptions.IgnoreCase)]
+    private static partial Regex CommonName();
+
+    [GeneratedRegex(@"(?<![A-Za-z])(LS|SIG)(?![A-Za-z])", RegexOptions.IgnoreCase)]
     private static partial Regex SignalName();
 }

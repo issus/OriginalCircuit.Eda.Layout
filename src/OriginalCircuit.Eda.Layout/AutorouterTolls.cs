@@ -15,14 +15,15 @@ public sealed partial class Autorouter
     private float[]? Tolls(string net, int layer)
     {
         if (_tollsOf.TryGetValue((net, layer), out var known)) return known;
-        _areas ??= _options.Areas.Where(a => a.Outline.Count >= 3).Select(a => (a, new CopperArea(a.Outline.Select(Pt.Of).ToArray()))).ToList();
-        var areas = Enumerable.Range(0, _areas.Count).Where(i => _areas[i].Area is var a && a.Cost > 1 && a.Layers?.Contains(layer) != false && a.AppliesTo?.Invoke(net) != false).ToList();
-        var overGaps = _options.ReferenceGapCost > 1 && _rules.RoleOf(net) is NetRole.Pair or NetRole.Controlled;
-        var which = $"{string.Join(",", areas)}{(overGaps ? "g" : "")}";
-        if (!_tolls.TryGetValue((which, layer), out var tolls)) _tolls[(which, layer)] = tolls = which.Length == 0 ? null : Draw(areas, overGaps, layer);
+        var (areas, overGaps) = OwnTolls(net, layer);
+        // Nets that have no poured copper themselves all pay the same for cutting others'.
+        var poured = _board.ByNet[net].Any(s => s.Kind == PcbScopeTest.Zone);
+        var cuts = Pours(layer).Where(p => !Same(p.Shape.Net, net)).ToList();
+        var which = $"{string.Join(",", areas)}{(overGaps ? "g" : "")}{(cuts.Count == 0 ? "" : poured ? $"c{net}" : "c")}";
+        if (!_tolls.TryGetValue((which, layer), out var tolls)) _tolls[(which, layer)] = tolls = which.Length == 0 ? null : Draw(areas, overGaps, cuts, layer);
         return _tollsOf[(net, layer)] = tolls;
 
-        float[]? Draw(List<int> areas, bool overGaps, int layer)
+        float[]? Draw(List<int> areas, bool overGaps, List<(CopperShape Shape, float Cost)> cuts, int layer)
         {
             var map = new float[((_gridWidth + 1) / 2) * ((_gridHeight + 1) / 2 + 1)];
             var any = false;
@@ -36,8 +37,46 @@ public sealed partial class Autorouter
                 any = true;
                 foreach (var cell in CellsIn(_areas![i].Outline)) map[cell] = Math.Max(map[cell], (float)(_areas[i].Area.Cost - 1));
             }
+            foreach (var (shape, cost) in cuts)
+                foreach (var area in shape.Areas)
+                    foreach (var cell in CellsIn(area)) (any, map[cell]) = (true, Math.Max(map[cell], cost));
             return any ? map : null;
         }
+    }
+
+    // What a net pays that others do not: areas that are for it, and copper to run along.
+    private (List<int> Areas, bool OverGaps) OwnTolls(string net, int layer)
+    {
+        _areas ??= _options.Areas.Where(a => a.Outline.Count >= 3).Select(a => (a, new CopperArea(a.Outline.Select(Pt.Of).ToArray()))).ToList();
+        return (Enumerable.Range(0, _areas.Count).Where(i => _areas[i].Area is var a && a.Cost > 1 && a.Layers?.Contains(layer) != false && a.AppliesTo?.Invoke(net) != false).ToList(),
+            _options.ReferenceGapCost > 1 && _rules.RoleOf(net) is NetRole.Pair or NetRole.Controlled);
+    }
+
+    private readonly Dictionary<int, List<(CopperShape Shape, float Cost)>> _pours = new();
+    private int? _groundLayer;
+    private string? _ground;
+
+    // The poured copper of a layer that is worse for being cut, and by how much a millimetre through it is dearer. Where a track has
+    // cut it already there is none, so others can run beside that one for nothing.
+    private List<(CopperShape Shape, float Cost)> Pours(int layer)
+    {
+        if (_pours.TryGetValue(layer, out var known)) return known;
+        _groundLayer ??= _board.Planes.Values.Any(BoardRules.IsNamedGround) || _uses.Values.Contains(LayerUse.Ground) ? -1
+            : _board.Shapes.Where(s => IsPour(s) && _rules.RoleOf(s.Net!) == NetRole.Ground).GroupBy(s => s.Layer).OrderByDescending(g => g.Sum(s => s.Areas.Sum(a => LayerUses.Size(a.Outer)))).FirstOrDefault()?.Key ?? -1;
+        // The ground of the board, and not one of its own for a part of it, such as that of a motor's current.
+        _ground ??= _board.ByNet.Where(g => _rules.RoleOf(g.Key) == NetRole.Ground).OrderByDescending(g => g.Count(s => s.Source is IPcbPad)).FirstOrDefault()?.Key ?? "";
+        var isInner = layer != _board.Copper[0].Id && layer != _board.Copper[^1].Id;
+        var pours = new List<(CopperShape, float)>();
+        foreach (var s in _board.Shapes.Where(s => s.Layer == layer && IsPour(s)))
+            if ((!Same(s.Net, _ground) ? isInner && HasLayer(s.Net!) ? 1 + (_options.SupplyCutCost - 1) / 6 : _options.SupplyCutCost
+                : layer == _groundLayer ? _options.GroundCutCost : 1) is var cost and > 1) pours.Add((s, (float)(cost - 1)));
+        return _pours[layer] = pours;
+
+        // Whether a layer for grounds or supplies has the net too: that carries its current then, but for what goes from part to part on the outside.
+        bool HasLayer(string net) => _board.Planes.ContainsValue(net)
+            || _document.Zones.Any(z => Same(z.NetName, net) && z.Layers.Any(l => _uses.GetValueOrDefault(l) is LayerUse.Ground or LayerUse.Power));
+
+        static bool IsPour(CopperShape s) => s is { Kind: PcbScopeTest.Zone, Net: not null };
     }
 
     // Where a layer has supply copper on one next to it; null when none has any.
@@ -64,10 +103,10 @@ public sealed partial class Autorouter
     }
 
     // What a straight piece costs on top of its length.
-    private double Toll(float[] tolls, Pt a, Pt b)
+    private double Toll(float[] tolls, Pt a, Pt b, int steps = 1)
     {
         var length = Distance(a, b);
-        var n = Math.Max(1, (int)Math.Ceiling(length / _pitch));
+        var n = Math.Max(1, (int)Math.Ceiling(length / (steps * _pitch)));
         double sum = 0;
         for (var i = 0; i < n; i++)
         {

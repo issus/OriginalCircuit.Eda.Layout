@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using OriginalCircuit.Eda.Enums;
 using OriginalCircuit.Eda.Models.Pcb;
 using OriginalCircuit.Eda.Primitives;
@@ -8,7 +9,7 @@ namespace OriginalCircuit.Eda.Layout;
 /// What a board's design rules say about its nets. Of the rules of a kind that cover something, the most important
 /// counts. A rule whose scope is not understood might cover it, so its clearance is kept as well.
 /// </summary>
-public sealed class BoardRules
+public sealed partial class BoardRules
 {
     private readonly Dictionary<(PcbClassKind, string), HashSet<string>> _classes = new();
     private readonly Dictionary<string, string> _pairOfNet = new(StringComparer.OrdinalIgnoreCase);
@@ -240,7 +241,7 @@ public sealed class BoardRules
     /// <returns>Its role; <see cref="NetRole.Signal"/> for one the board does not have.</returns>
     public NetRole RoleOf(string net) => _roles.Value.GetValueOrDefault(net);
 
-    // Supplies by their rules, their planes and their zones; the others by their tracks' rules.
+    // Supplies by their rules, their planes, their zones and names; the others by their tracks' rules.
     private Dictionary<string, NetRole> Roles(IPcbDocument board)
     {
         var roles = new Dictionary<string, NetRole>(StringComparer.OrdinalIgnoreCase);
@@ -251,13 +252,24 @@ public sealed class BoardRules
         {
             var track = new Subject(PcbScopeTest.Track, net, layer);
             roles[net] = _pairOfNet.ContainsKey(net) ? NetRole.Pair
-                : First<PcbRuleConstraint.Supply>(new Subject(PcbScopeTest.Net, net, layer)) is { } supply ? supply.Voltage == 0 ? NetRole.Ground : NetRole.Power
+                : IsNamedGround(net) && (poured.Contains(net) || pads.GetValueOrDefault(net) > 2) ? NetRole.Ground
+                // A voltage of 0 also stands for one that was never given, so it takes the name to tell a ground.
+                : First<PcbRuleConstraint.Supply>(new Subject(PcbScopeTest.Net, net, layer)) is { } supply ? supply.Voltage == 0 && IsNamedGround(net) ? NetRole.Ground : NetRole.Power
                 : First<PcbRuleConstraint.TrackWidth>(track) is { Impedance: not null } ? NetRole.Controlled
-                : poured.Contains(net) && pads.GetValueOrDefault(net) > 2 ? IsNamedGround(net) ? NetRole.Ground : NetRole.Power
+                : pads.GetValueOrDefault(net) > 2 && (poured.Contains(net) || IsNamedSupply(net)) ? NetRole.Power
                 : NetRole.Signal;
         }
         return roles;
     }
+
+    // A name that starts as supplies' do (3V3, +5V_USB, VDD_CORE, VBATT), and does not go on to tell what watches or steers one.
+    internal static bool IsNamedSupply(string net) => SupplyName().IsMatch(net) && !WatchesSupply().IsMatch(net);
+
+    [GeneratedRegex(@"^[+-]?(\d{1,3}V\d{0,2}|\d{1,3}\.\d{1,2}V)(?![0-9])|^[ADP]?V(CC|DD|EE|PP|BATT?|IN|BUS|SYS|OUT|IO|MOT|MOTOR|POS|NEG)(?![A-Z]{2})", RegexOptions.IgnoreCase)]
+    private static partial Regex SupplyName();
+
+    [GeneratedRegex(@"SENSE|SNS|_?FB|_EN|EN_|ENABLE|PG|GOOD|DET|MON|FAULT|ALERT|ERR|DIV|REF", RegexOptions.IgnoreCase)]
+    private static partial Regex WatchesSupply();
 
     internal static bool IsNamedGround(string net) => net.Contains("GND", StringComparison.OrdinalIgnoreCase) || net.Contains("VSS", StringComparison.OrdinalIgnoreCase)
         || net.Equals("0V", StringComparison.OrdinalIgnoreCase) || net.Contains("GROUND", StringComparison.OrdinalIgnoreCase) || net.Contains("EARTH", StringComparison.OrdinalIgnoreCase);

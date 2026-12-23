@@ -46,6 +46,7 @@ public sealed partial class Autorouter
         public required int[] Layers { get; init; }                 // the layers it may be routed on
         public required double[] Widths { get; init; }              // the width on each
         public required double[] MinWidths { get; init; }
+        public double[]? Wished { get; init; }                      // what to make it where there is room in the end, if more
         public required Coord ViaDiameter { get; init; }
         public required Coord ViaHole { get; init; }
         public List<Wiring> Routes { get; } = [];
@@ -76,8 +77,8 @@ public sealed partial class Autorouter
         _board = new LayoutBoard(board, _rules, _options.MayMove is null ? null : Movable);
         if (_board.Signal.Length == 0) throw new ArgumentException("The board has no signal layer to route on.", nameof(board));
         _uses = LayerUses.Read(board, _options.LayerUses);
-        _layers = _options.Layers is { } asked ? _board.Signal.Where(asked.Contains).ToArray() : UsableLayers();
         _document = board;
+        _layers = _options.Layers is { } asked ? _board.Signal.Where(asked.Contains).ToArray() : UsableLayers();
 
         foreach (var net in _board.ByNet.Select(g => g.Key).Where(n => _options.Nets is null || _options.Nets.Contains(n, StringComparer.OrdinalIgnoreCase)).Order(StringComparer.OrdinalIgnoreCase))
             _nets[net] = Plan(net);
@@ -116,28 +117,35 @@ public sealed partial class Autorouter
         }
     }
 
-    // The signal layers, less inner ones most of whose area one net's copper fills: those are planes in all but name.
-    private int[] UsableLayers()
-    {
-        if (_board.Edge is not { } edge) return _board.Signal;
-        var whole = Size(edge);
-        return _board.Signal.Where(l => _uses[l] != LayerUse.Ground).DefaultIfEmpty(_board.Signal[0]).Where(layer => layer == _board.Signal[0] || layer == _board.Signal[^1] || !_board.Shapes.Where(s => s.Layer == layer && s.Kind == PcbScopeTest.Zone)
-            .GroupBy(s => s.Net).Any(g => g.Sum(s => s.Areas.Sum(Size)) > whole / 2)).ToArray();
-        static double Size(CopperArea a) => Math.Abs(a.Outer.Select((p, i) => p.X * a.Outer[(i + 1) % a.Outer.Length].Y - a.Outer[(i + 1) % a.Outer.Length].X * p.Y).Sum()) / 2;
-    }
+    // Those that are not a ground.
+    private int[] UsableLayers() => _board.Signal.Where(l => _uses[l] != LayerUse.Ground).DefaultIfEmpty(_board.Signal[0]).ToArray();
 
     private NetPlan Plan(string net)
     {
         var layers = new List<(int Layer, double Width, double Min)>();
         var asked = _options.ForNet?.Invoke(net);
+        // A supply whose current has nothing but tracks to go by.
+        var isSupply = _rules.RoleOf(net) is NetRole.Power or NetRole.Ground;
+        var tracksOnly = isSupply && !_board.Planes.ContainsValue(net) && !_document.Zones.Any(z => string.Equals(z.NetName, net, StringComparison.OrdinalIgnoreCase));
         foreach (var layer in ((asked?.Layers ?? _options.Buses.FirstOrDefault(b => b.Nets.Contains(net, StringComparer.OrdinalIgnoreCase))?.Layers) is { } own ? _board.Signal.Where(own.Contains) : _layers).Where(l => _rules.MayRoute(net, l)))
         {
             if (_rules.PairGap(net, layer)?.Width is { } side) layers.Add((layer, side.Preferred.ToRaw(), side.Min.ToRaw()));
-            else if (_rules.TrackWidth(net, layer) is { } w) layers.Add((layer, w.Preferred.ToRaw(), w.Min.ToRaw()));
-            else if (!_rules.HasWidthRule(net, layer)) layers.Add((layer, _options.DefaultWidth.ToRaw(), _options.DefaultWidth.ToRaw()));
+            else if (_rules.TrackWidth(net, layer) is { } w)
+            {
+                double width = w.Preferred.ToRaw(), least = w.Min.ToRaw(), most = w.Max.ToRaw();
+                if (asked?.Width is { } told) width = Math.Clamp(told.ToRaw(), least, most);
+                else if (tracksOnly && Math.Min(most, _options.SupplyWidth.ToRaw()) is var wide && wide > width) (width, least) = (wide, width);
+                layers.Add((layer, width, least));
+            }
+            else if (!_rules.HasWidthRule(net, layer))
+            {
+                var width = _options.DefaultWidth.ToRaw();
+                var wide = asked?.Width?.ToRaw() ?? (tracksOnly ? Math.Max(width, _options.SupplyWidth.ToRaw()) : width);
+                layers.Add((layer, wide, Math.Min(wide, width)));
+            }
         }
         // Layers for supplies are for supplies, unless they are all there is.
-        if (asked?.Layers is null && _options.Layers is null && _rules.RoleOf(net) is not (NetRole.Power or NetRole.Ground) && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
+        if (asked?.Layers is null && _options.Layers is null && !isSupply && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
         var via = _rules.ViaSize(net);
         var (diameter, hole) = (via?.Diameter.Preferred ?? _options.DefaultViaDiameter, via?.Hole.Preferred ?? _options.DefaultViaHole);
         if (_rules.AnnularRing(net) is { } ring && hole + ring * 2 > diameter)
@@ -149,6 +157,7 @@ public sealed partial class Autorouter
         return new NetPlan
         {
             Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Widths = layers.Select(l => l.Width).ToArray(), MinWidths = layers.Select(l => l.Min).ToArray(),
+            Wished = layers.Select(l => !isSupply || asked?.Width is not null ? l.Width : Math.Max(l.Width, Math.Min(_options.SupplyWidth.ToRaw(), _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity))).ToArray(),
             ViaDiameter = diameter, ViaHole = hole, Turn = asked?.Order ?? 0,
         };
     }
@@ -436,8 +445,17 @@ public sealed partial class Autorouter
             joined.UnionWith(result.Tracks.Select(t => t.NetName).Concat(result.Vias.Select(v => v.NetName)));
             pour();
         }
-        // What made way may have left ends that lead nowhere.
+        // What made way may have left ends that lead nowhere. One whose end hangs can join things half way all the same.
         var ends = RoutingRepair.FindDeadEnds(board).Where(laid.Contains).ToList();
+        if (ends.Count > 0)
+        {
+            var gone = new HashSet<object>(ends, ReferenceEqualityComparer.Instance);
+            var rules = new BoardRules(board);
+            LayoutBoard with = new(board, rules), without = new(board, rules, gone.Contains);
+            int Pieces(LayoutBoard of, string net) => BoardConnectivity.Islands(of, net, []).Count(i => i.Any(s => s.Source is IPcbPad));
+            var needed = ends.Select(NetOf).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Where(n => Pieces(without, n) > Pieces(with, n)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            ends.RemoveAll(o => NetOf(o) is { } net && needed.Contains(net));
+        }
         if (ends.Count > 0)
         {
             RoutingRepair.Take(board, ends);
@@ -935,8 +953,8 @@ public sealed partial class Autorouter
             foreach (var run in route.Runs)
             {
                 var slot = Array.IndexOf(net.Layers, run.Layer);
-                if (slot < 0 || run.Width >= net.Widths[slot] - 1) { runs.Add(run); continue; }
-                var wide = net.Widths[slot];
+                var wide = slot < 0 ? 0 : net.Wished?[slot] ?? net.Widths[slot];
+                if (run.Width >= wide - 1) { runs.Add(run); continue; }
                 var pieces = new List<(Pt A, Pt B, bool Wide)>();
                 foreach (var (a, b) in run.Points.Zip(run.Points.Skip(1))) Part(a, b);
                 // A wide bit too short to matter only makes the track ragged.

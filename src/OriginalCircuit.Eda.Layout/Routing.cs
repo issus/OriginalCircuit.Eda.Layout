@@ -94,6 +94,24 @@ public sealed record RoutingOptions
     /// </summary>
     public double ReferenceGapCost { get; init; } = 5;
 
+    /// <summary>
+    /// How wide to make the tracks of supplies, as far as their rules let them be and there is room; no less than their rules prefer.
+    /// Copper that is known to carry more is better given a width of its own by <see cref="ForNet"/>, or an area.
+    /// </summary>
+    public Coord SupplyWidth { get; init; } = Coord.FromMm(0.5);
+
+    /// <summary>
+    /// How many times as dear a track is where it would cut the poured copper of another net's supply, whose current then has to go
+    /// round it. 1 to pay no heed.
+    /// </summary>
+    public double SupplyCutCost { get; init; } = 4;
+
+    /// <summary>
+    /// The same for the ground on a board that has no layer for it: how many times as dear a track is on the layer with the most of
+    /// it, so that it stays whole beneath the others' tracks. 1 to pay no heed.
+    /// </summary>
+    public double GroundCutCost { get; init; } = 1.7;
+
     /// <summary>When to stop improving and settle for what can be kept; null for no limit.</summary>
     public TimeSpan? TimeLimit { get; init; }
 }
@@ -106,6 +124,9 @@ public sealed record NetRouting
 
     /// <summary>When it is routed: lower goes first.</summary>
     public int Order { get; init; }
+
+    /// <summary>How wide to make its tracks, within what its rules allow; null for what they prefer.</summary>
+    public Coord? Width { get; init; }
 }
 
 /// <summary>

@@ -132,7 +132,8 @@ public sealed partial class Autorouter
 
     // Where some places are dearer than others a band, pulled tight, would not keep to the cheap ones.
     // One in a bus keeps to that, though it may leave its reference.
-    private bool HasTolls(NetPlan net) => net.Layers.Any(l => Tolls(net.Net, l) is not null) && (net.Bus is null || _options.Areas.Any(a => a.AppliesTo?.Invoke(net.Net) ?? true));
+    // What it pays for cutting pours is not meant: that only chooses the way.
+    private bool HasTolls(NetPlan net) => net.Layers.Any(l => OwnTolls(net.Net, l) is var own && (own.Areas.Count > 0 || own.OverGaps && Tolls(net.Net, l) is not null)) && (net.Bus is null || _options.Areas.Any(a => a.AppliesTo?.Invoke(net.Net) ?? true));
 
     // Lays every route again with the others where they are: the first ones went round things that have since moved.
     private void Improve(List<BandNet> nets)
@@ -684,6 +685,7 @@ public sealed partial class Autorouter
             foreach (var p in onto.Values.SelectMany(p => p)) (gx0, gx1, gy0, gy1) = (Math.Min(gx0, p.X), Math.Max(gx1, p.X), Math.Min(gy0, p.Y), Math.Max(gy1, p.Y));
             few = few is not null && onto.Values.Sum(p => p.Count) <= 24 ? [.. few, .. onto.Values.SelectMany(p => p.Zip(p.Skip(1)))] : null;
         }
+        var tolls = plan.Layers.Select(l => Tolls(plan.Net, l)).ToArray();
         float[] across = plan.Layers.Select(l => Leaning(l, 0)).ToArray(), along = plan.Layers.Select(l => Leaning(l, 1)).ToArray();
         double ToGo(Pt p)
         {
@@ -695,7 +697,7 @@ public sealed partial class Autorouter
         double Way(int slot, Pt a, Pt b)
         {
             double dx = Math.Abs(a.X - b.X) * across[slot], dy = Math.Abs(a.Y - b.Y) * along[slot];
-            return Math.Sqrt(dx * dx + dy * dy) / mm * (plan.Bus is { } bus ? 1 + (OffPath - 1) * bus.Astray(a, b) : 1);
+            return Math.Sqrt(dx * dx + dy * dy) / mm * (plan.Bus is { } bus ? 1 + (OffPath - 1) * bus.Astray(a, b) : 1) + (tolls[slot] is { } toll ? Toll(toll, a, b, 4) / mm : 0);
         }
         // Whether others of its bus have their places already, to run beside.
         var follows = plan.Bus is not null && plan.Bus.Plans.Any(p => !ReferenceEquals(p, plan) && _bandNets.TryGetValue(p, out var other) && other.Routes.Count > 0);
