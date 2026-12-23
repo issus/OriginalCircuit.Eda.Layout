@@ -126,4 +126,39 @@ public sealed class BandTests
         Assert.NotEmpty(result.Removed);
         Assert.All(result.Tracks, t => Assert.Equal(Mm(0.2), t.Width));
     }
+
+    // Crowded boards of all kinds: whatever comes of them, it is clean, and what is not joined is said.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    public void What_is_not_joined_is_reported(int seed)
+    {
+        var random = new Random(seed);
+        var board = new TestBoard(24, 24, 2 + seed % 2 * 2);
+        var last = board.Layers.Count;
+        var taken = new List<(double X, double Y)>();
+        for (var i = 0; i < 90; i++)
+        {
+            double x = Math.Round(1.2 + random.NextDouble() * 21.6, 3), y = Math.Round(1.2 + random.NextDouble() * 21.6, 3);
+            if (taken.Any(t => Math.Abs(t.X - x) < 1.3 && Math.Abs(t.Y - y) < 1.3)) continue;
+            taken.Add((x, y));
+            board.AddPad($"N{random.Next(22)}", x, y, 0.4 + random.NextDouble() * 0.6, 0.4 + random.NextDouble() * 0.6, layer: random.Next(4) == 0 ? last : 1);
+        }
+        for (var round = 0; round < 2; round++)
+        {
+            // Half of the nets first; then the rest, with those there free to move.
+            var nets = board.PadList.Select(p => p.NetName!).Distinct().Where(n => round == 1 || int.Parse(n[1..]) % 2 == 0).ToList();
+            var result = new Autorouter(board, new RoutingOptions { Nets = nets, MaxPasses = 8, MayMove = round == 1 ? _ => true : null }).Route();
+            result.Apply(board);
+            Assert.Equal([], ClearanceCheck.Run(board).Select(v => v.Description));
+            var open = BoardConnectivity.Find(board).Where(n => n.Value.Count > 1 && nets.Contains(n.Key)).Select(n => n.Key).Order();
+            Assert.Equal([], open.Except(result.Failures.Select(f => f.NetName)));
+        }
+    }
 }

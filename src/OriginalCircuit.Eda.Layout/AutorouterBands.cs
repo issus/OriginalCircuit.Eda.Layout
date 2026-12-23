@@ -99,8 +99,9 @@ public sealed partial class Autorouter
             _pressure = Math.Min(_pressure * 1.3, 100);
         }
         foreach (var (_, wiring) in shaped) Add(wiring);
-        foreach (var plan in plans) FindIslands(plan);
         if (!_options.AnyAngle) for (var i = 0; i < 3; i++) foreach (var plan in plans) Square(plan);
+        // Only now: what is joined on to later has to be where it stays.
+        foreach (var plan in plans) FindIslands(plan);
 
         void Again(BandNet net)
         {
