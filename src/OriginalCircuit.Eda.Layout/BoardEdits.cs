@@ -73,6 +73,8 @@ public sealed class BoardEdits
         new("fanOut", "parts reach?", "Gives inner pads and supply pads of large parts a via each.", (r, a) => r.FanOut(a)),
         new("stitch", "area? net? pad? pitch? count? diameter? hole? touchPads?", "Joins a net's layers with vias, over an area or under a pad.", (r, a) => r.Stitch(a)),
         new("returnVias", "nets? within?", "Adds ground vias beside signals that change to a layer with another reference.", (r, a) => r.ReturnVias(a)),
+        new("round", "nets radius?", "Makes the corners of nets' tracks into arcs, of three times the track's width unless \"radius\" says otherwise, or less where there is no room.", (r, a) => r.Round(a)),
+        new("fence", "nets net? pitch? frequency? gap? diameter? hole?", "Sets ground vias along both sides of nets' tracks, \"pitch\" mm apart or close enough for a \"frequency\" in GHz (10 when neither is given).", (r, a) => r.Fence(a)),
         new("tune", "nets? pairs? tolerance? delay? target? amplitude? gap? corners?", "Lengthens nets or pairs to match, within \"tolerance\" mm or \"delay\" ps; with neither, everything to its matched length rules.", (r, a) => r.Tune(a)),
         new("zone", "net layer outline name? order? like?", "Adds a zone. \"like\" names one whose settings it gets.", (r, a) => r.Zone(a)),
         new("changeZone", "name outline? net? layer? order?", "Gives a zone another edge, net, layer or pour order.", (r, a) => r.ChangeZone(a)),

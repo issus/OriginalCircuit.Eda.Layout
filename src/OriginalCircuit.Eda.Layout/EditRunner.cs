@@ -372,6 +372,28 @@ internal sealed class EditRunner
         return $"{result.Vias.Count} vias, {result.Refused.Count} places without room";
     }
 
+    public string Round(EditArguments a)
+    {
+        var result = CornerRounding.Plan(_board, a.Nets("nets"), a.MmOr("radius"), _fixed.Contains);
+        foreach (var c in result.Corners.Where(c => c.Reason is not null)) Notes.Add($"{c.NetName} at {At(c.Location)}: {(c.Radius is { } r ? $"only {Mm(r.ToRaw())} mm" : "left as it is")}. {c.Reason}");
+        result.Apply(_board);
+        Changed();
+        return $"{result.Arcs.Count} of {result.Corners.Count} corners rounded";
+    }
+
+    public string Fence(EditArguments a)
+    {
+        var options = new FenceOptions { Pitch = a.MmOr("pitch"), Gap = a.MmOr("gap"), Vias = new StitchOptions { Diameter = a.MmOr("diameter"), HoleSize = a.MmOr("hole") } };
+        if (a.Has("frequency")) options = options with { Frequency = a.Number("frequency") };
+        FenceResult result;
+        try { result = new ViaStitcher(_board).Fence(a.Nets("nets"), a.Has("net") ? a.Net("net") : null, options); }
+        catch (ArgumentException e) { throw new EditException(e.Message); }
+        foreach (var g in result.Gaps) Notes.Add($"{Mm(g.Length.ToRaw())} mm without a via beside {g.NetName}, from {At(g.From)} to {At(g.To)}: {g.Reason}");
+        result.Apply(_board);
+        Changed();
+        return $"{result.Vias.Count} vias, {Mm(result.Pitch.ToRaw())} mm apart, with {result.Gaps.Count} gaps";
+    }
+
     public string Tune(EditArguments a)
     {
         var options = new TuningOptions { Gap = a.MmOr("gap"), Corners = a.Choice("corners", MeanderCorners.Chamfered) };

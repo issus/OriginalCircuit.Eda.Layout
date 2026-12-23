@@ -44,7 +44,7 @@ public sealed record StitchResult(IReadOnlyList<RoutedVia> Vias, IReadOnlyList<R
 /// Places vias that join a net's copper from layer to layer: in thermal pads, in pours, and beside signal vias for the return
 /// current. All that one stitcher places keeps clear of what it placed before.
 /// </summary>
-public sealed class ViaStitcher
+public sealed partial class ViaStitcher
 {
     private readonly ClearanceProbe _probe;
     private readonly LayoutBoard _board;
