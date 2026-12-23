@@ -184,4 +184,24 @@ public sealed class BandTests
             for (var k = 0; k < 4; k++) board.AddPad($"N{n}", 2 + 4.0 * k + n % 3 * 1.3, 2 + (n * 5 + k * 7) % 16 + n / 3 * 0.4, 0.4, 0.4);
         RouteAndCheck(board, new RoutingOptions());
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_track_is_narrow_only_where_it_has_to_be(bool bands)
+    {
+        // Out between two pads with room for 0.2, on a net that is to be 0.5 wide.
+        var board = new TestBoard(40, 20, 1);
+        board.AddPad("P", 5, 10, 0.3, 0.3);
+        board.AddPad("P", 35, 10, 1, 1);
+        board.AddPad("WALL", 8, 5.15, 1, 9.3);
+        board.AddPad("WALL2", 8, 14.85, 1, 9.3);         // 0.4 + 0.2 mm between them
+        board.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.TrackWidth);
+        board.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.1), Mm(0.5), Mm(1))), new PcbRuleScope.All()));
+        var result = RouteAndCheck(board, new RoutingOptions { Bands = bands });
+        var narrow = result.Tracks.Where(t => t.Width < Mm(0.49)).ToList();
+        Assert.NotEmpty(narrow);
+        Assert.All(narrow, t => Assert.InRange(Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()), 5, 11));
+        Assert.Contains(result.Tracks, t => t.Width == Mm(0.5) && Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()) > 30);
+    }
 }

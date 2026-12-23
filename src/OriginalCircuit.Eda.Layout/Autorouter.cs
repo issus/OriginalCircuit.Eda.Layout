@@ -233,6 +233,7 @@ public sealed partial class Autorouter
         }
 
         foreach (var net in work) Straighten(net);
+        foreach (var net in work) Widen(net);
         var made = work.SelectMany(n => n.Routes).Where(r => r.Originals is null).ToList();
         var lost = lifted.Where(r => !r.Net.Routes.Contains(r)).SelectMany(r => r.Originals!).ToList();
         // What is there already need not be laid again.
@@ -825,6 +826,62 @@ public sealed partial class Autorouter
             }
             Use(after);
             if (BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList()).Count > pieces) Use(before);
+        }
+    }
+
+    // Gives tracks laid at their least width the one they should have, wherever there is room: they stay narrow only between
+    // pads and the like.
+    private void Widen(NetPlan net)
+    {
+        if (net.Pair is not null) return;
+        foreach (var route in net.Routes.Where(r => r.Originals is null && r.Ends is null).ToList())
+        {
+            var runs = new List<(int Layer, List<Pt> Points, double Width)>();
+            foreach (var run in route.Runs)
+            {
+                var slot = Array.IndexOf(net.Layers, run.Layer);
+                if (slot < 0 || run.Width >= net.Widths[slot] - 1) { runs.Add(run); continue; }
+                var wide = net.Widths[slot];
+                var pieces = new List<(Pt A, Pt B, bool Wide)>();
+                foreach (var (a, b) in run.Points.Zip(run.Points.Skip(1))) Part(a, b);
+                // A wide bit too short to matter only makes the track ragged.
+                for (var i = 0; i < pieces.Count;)
+                {
+                    var j = i;
+                    double length = 0;
+                    for (; j < pieces.Count && pieces[j].Wide == pieces[i].Wide; j++) length += Distance(pieces[j].A, pieces[j].B);
+                    if (pieces[i].Wide && length < 3 * wide && j - i < pieces.Count) for (var k = i; k < j; k++) pieces[k] = pieces[k] with { Wide = false };
+                    i = j;
+                }
+                for (var i = 0; i < pieces.Count;)
+                {
+                    var points = new List<Pt> { pieces[i].A };
+                    var j = i;
+                    for (; j < pieces.Count && pieces[j].Wide == pieces[i].Wide; j++) points.Add(pieces[j].B);
+                    runs.Add((run.Layer, Tidy(points), pieces[i].Wide ? wide : run.Width));
+                    i = j;
+                }
+
+                void Part(Pt a, Pt b)
+                {
+                    var length = Distance(a, b);
+                    if (Free(net, run.Layer, a, b, wide, true)) pieces.Add((a, b, true));
+                    else if (length < 2 * wide) pieces.Add((a, b, false));
+                    else
+                    {
+                        // On whole units, or the halves would not meet.
+                        var middle = new Pt(Math.Round((a.X + b.X) / 2), Math.Round((a.Y + b.Y) / 2));
+                        Part(a, middle);
+                        Part(middle, b);
+                    }
+                }
+            }
+            if (runs.Count == route.Runs.Count && runs.Zip(route.Runs).All(r => r.First.Width == r.Second.Width)) continue;
+            foreach (var s in route.Shapes) _routed.Remove(s);
+            route.Runs.Clear();
+            route.Runs.AddRange(runs);
+            Shape(route);
+            foreach (var s in route.Shapes) _routed.Add(s);
         }
     }
 
