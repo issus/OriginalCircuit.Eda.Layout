@@ -5,10 +5,12 @@ namespace OriginalCircuit.Eda.Layout;
 // and not another is no obstacle. "Hard" is what may never be crossed, "soft" what other new tracks take up for now.
 internal sealed class Steering
 {
-    public required Func<int, int, bool> Leaves { get; init; }    // whether a way may leave a start in a direction
-    public required Func<int, int, bool> Arrives { get; init; }   // whether it may reach a goal in one
-    public required Dictionary<int, float> GoalCost { get; init; }
+    public required Func<int, int, float> Leaves { get; init; }    // what it costs on top to leave a start in a direction; infinity where it may not
+    public required Func<int, int, float> Arrives { get; init; }   // the same for reaching a goal in one
     public required int TurnSteps { get; init; }   // within how many steps a way may turn by no more than a right angle
+    public required int ViaSteps { get; init; }    // how many steps it goes straight on before and after a via
+    public required int EndSteps { get; init; }    // and from a start and up to a goal
+    public required float BendCost { get; init; }  // what each eighth of a turn costs: a pair is not pulled taut afterwards
     public static (int X, int Y) Step(int direction) => GridSearch.StepOf(direction);
 }
 
@@ -270,7 +272,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
             int x = cell % Width, y = cell / Width;
             var g = _g[node];
             var from = _from[node];
-            if (steer is not null && _goal[node] != 0 && from < 8 && steer.Arrives(node, from) && g + steer.GoalCost[node] is var sum && sum < _g[finish])
+            if (steer is not null && _goal[node] != 0 && from < 8 && !IsNearVia(node, steer.ViaSteps, steer.EndSteps, from) && IsStraight(node, steer.EndSteps) && g + steer.Arrives(node, from) is var sum && sum < _g[finish])
             {
                 (_g[finish], arrived) = (sum, node);
                 _open.Enqueue(finish, sum);
@@ -292,13 +294,16 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
                 var (at, bit) = d < 4 ? (node, 1 << d) : (next, 1 << (d - 4));
                 if ((_hard[at] & bit) != 0) continue;
                 var bend = 0f;
-                if (steer is not null && (from == 255 ? !steer.Leaves(node, d) : TurnsBack(node, d, steer.TurnSteps))) continue;
+                if (steer is not null)
+                {
+                    if (from != 255 ? TurnsBack(node, d, steer.TurnSteps) || d != from && IsNearVia(node, steer.ViaSteps, steer.EndSteps, before) : float.IsPositiveInfinity(bend = steer.Leaves(node, d))) continue;
+                }
                 if (before < 8)
                 {
                     var turn = Math.Abs(before - d);
                     if (turn > 4) turn = 8 - turn;
-                    if (turn > 2) continue;   // no sharp corners
-                    bend = turn * 0.4f * step;
+                    if (turn > (from >= 16 && steer is not null ? 1 : 2)) continue;   // no sharp corners
+                    bend = turn * (steer?.BendCost ?? 0.4f * step);
                 }
                 var length = (d & 1) == 0 ? step : step * 1.41421f;
                 var place = ((Y0 + ny) >> 1) * historyWidth + ((X0 + nx) >> 1);
@@ -312,7 +317,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
             }
 
             var via = _via[cell];
-            if ((via & Hard) != 0 || from is >= 16 and < 255 || steer is not null && from == 255) continue;
+            if ((via & Hard) != 0 || from is >= 16 and < 255 || steer is not null && (from == 255 || !IsStraight(node, steer.ViaSteps))) continue;
             var viaPast = history[((Y0 + y) >> 1) * historyWidth + ((X0 + x) >> 1)];
             var through = g + viaCost * (1 + viaPast) + ((via & Soft) != 0 ? congestion : 0) + ((via & InPad) != 0 ? inPadCost : 0);
             if ((via & Goal) != 0 && through < _g[nodes + cell])
@@ -350,6 +355,31 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         return false;
     }
 
+    // Whether the way to a node came out of a via, or began, within so many steps, not counting one it is at.
+    private bool IsNearVia(int node, int steps, int endSteps, int from)
+    {
+        if (from >= 8 || _from[node] >= 16) return false;
+        for (var i = 0; i < Math.Max(steps, endSteps); i++)
+        {
+            var step = _from[node];
+            if (step >= 16) return step == 255 ? i < endSteps : i < steps;
+            node -= Dx[step] + Dy[step] * Width;
+        }
+        return false;
+    }
+
+    // Whether the last so many steps to a node were all the same way.
+    private bool IsStraight(int node, int steps)
+    {
+        var way = _from[node];
+        for (var i = 0; i < steps; i++)
+        {
+            if (_from[node] != way || way >= 8) return false;
+            node -= Dx[way] + Dy[way] * Width;
+        }
+        return true;
+    }
+
     // The nodes of a way found, from its start.
     public List<int> PathTo(int node)
     {
@@ -361,6 +391,22 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         }
         path.Reverse();
         return path;
+    }
+
+    // Whether nothing fixed is in the way of a step.
+    public bool IsOpen(int node, int direction)
+    {
+        int cell = node % _cells, x = cell % Width + Dx[direction], y = cell / Width + Dy[direction];
+        if (x < 0 || y < 0 || x >= Width || y >= Height) return false;
+        var (at, bit) = direction < 4 ? (node, 1 << direction) : (node + Dx[direction] + Dy[direction] * Width, 1 << (direction - 4));
+        return (_hard[at] & bit) == 0;
+    }
+
+    // The direction of the step from one node to the next.
+    public int DirectionOf(int node, int next)
+    {
+        int a = node % _cells, b = next % _cells, dx = b % Width - a % Width, dy = b / Width - a / Width;
+        return Enumerable.Range(0, 8).First(d => Dx[d] == dx && Dy[d] == dy);
     }
 
     public float CostOf(int node) => _g[node];

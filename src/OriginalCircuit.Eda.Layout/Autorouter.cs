@@ -37,6 +37,7 @@ public sealed partial class Autorouter
         public List<CopperShape> Shapes { get; set; } = [];
         public List<object>? Originals { get; init; }   // when it was on the board already: the tracks and vias it is
         public Pt[]? Ends { get; init; }   // of a pair's side-by-side part: the only places to join it at
+        public double Coupled { get; set; }   // how much of it runs beside the other of its pair
     }
 
     // A net to route, with what its rules say.
@@ -749,7 +750,7 @@ public sealed partial class Autorouter
                 foreach (var s in index.Near(layer, x0 - reach, y0 - reach, x1 + reach, y1 + reach))
                 {
                     // The other half of a pair does not move while its legs are laid.
-                    var soft = routed && !(_partnerStays && net.Pair is { } both && Same(s.Net, ReferenceEquals(net, both.P) ? both.N.Net : both.P.Net));
+                    var soft = routed;
                     var own = pair is null && Same(s.Net, net.Net);
                     if (s.Kind == PcbScopeTest.Zone && !_options.KeepClearOfZones) continue;
                     if (own && !s.IsBareHole)

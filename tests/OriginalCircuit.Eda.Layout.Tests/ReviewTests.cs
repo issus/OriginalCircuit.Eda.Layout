@@ -1,0 +1,150 @@
+using Xunit;
+using static OriginalCircuit.Eda.Layout.Tests.TestBoard;
+
+namespace OriginalCircuit.Eda.Layout.Tests;
+
+/// <summary>What is said of boards on which everything is joined, but not as it should be; and which signals belong together.</summary>
+public class ReviewTests
+{
+    // Two parts with four signals from one to the other, the first two a pair, and ground.
+    private static TestBoard Board(int layers = 4)
+    {
+        var board = new TestBoard(40, 20, layers);
+        board.PairList.Add(new Pair("CK", "A0", "A1"));
+        var (u1, u2) = (board.AddPart("U1", 5, 10), board.AddPart("U2", 35, 10));
+        foreach (var part in new[] { u1, u2 })
+        {
+            for (var i = 0; i < 4; i++) board.AddPad(part, $"A{i}", 0, 3 - 2 * i, 0.4, 0.4);
+            board.AddPad(part, "GND", 0, -8);
+            board.AddPad(part, "GND", 0, 8);
+        }
+        return board;
+    }
+
+    // A signal's track straight across, on another layer but for its ends when one is given.
+    private static void Across(TestBoard board, int signal, int layer = 1)
+    {
+        var (net, y) = ($"A{signal}", 13.0 - 2 * signal);
+        if (layer == 1) { board.CreateTrack(P(5, y), P(35, y), Mm(0.2), 1, net); return; }
+        foreach (var (pad, via) in new[] { (5, 6), (35, 34) })
+        {
+            board.CreateTrack(P(pad, y), P(via, y), Mm(0.2), 1, net);
+            board.CreateVia(P(via, y), Mm(0.5), Mm(0.25), 1, board.Layers.Count, net);
+        }
+        board.CreateTrack(P(6, y), P(34, y), Mm(0.2), layer, net);
+    }
+
+    private static TestBoard Grounded(TestBoard board, params int[] layers)
+    {
+        foreach (var layer in layers) board.AddZone("GND", layer, Box(0.5, 0.5, 39.5, 19.5));
+        return board;
+    }
+
+    private static readonly RoutingReviewOptions Wide = new() { ApartAtPads = Mm(100) };
+
+    [Fact]
+    public void A_board_as_it_should_be_gets_no_remarks()
+    {
+        var board = Grounded(Board(), 2);
+        for (var i = 0; i < 4; i++) Across(board, i);
+
+        var review = RoutingReview.Of(board, Wide);
+
+        Assert.Equal([], review.Remarks.Select(r => r.Message));
+        Assert.Equal(["A0", "A1"], review.FastNets.Select(n => n.Net));
+        Assert.Contains("nothing to remark", review.ToText());
+    }
+
+    [Fact]
+    public void A_pair_on_two_layers_or_far_from_each_other_has_parted()
+    {
+        var board = Grounded(Board(), 2);
+        Across(board, 0);
+        Across(board, 1);
+        var apart = Assert.Single(RoutingReview.Of(board).Remarks);
+        Assert.Equal((RoutingFlaw.PartedPair, "CK", 30), (apart.Kind, apart.Subject, Math.Round(apart.Amount)));
+
+        board = Grounded(Board(), 2);
+        Across(board, 0);
+        Across(board, 1, 4);
+        var parted = Assert.Single(RoutingReview.Of(board, Wide).Remarks, r => r.Kind == RoutingFlaw.PartedPair);
+        Assert.Contains("A1 on L4 with 2", parted.Message);
+    }
+
+    [Fact]
+    public void A_fast_net_without_copper_next_to_it_has_no_reference()
+    {
+        var board = Board();
+        Across(board, 0);
+        board.AddZone("GND", 2, Box(0.5, 0.5, 15, 19.5), Box(25, 0.5, 39.5, 19.5));   // a gap of 10 mm in the ground
+
+        var review = RoutingReview.Of(board, Wide);
+
+        Assert.Equal(("A0", 10), (review.Remarks.Single().Subject, Math.Round(review.Total(RoutingFlaw.NoReference))));
+        Assert.Empty(RoutingReview.Of(Grounded(board, 2), Wide).Remarks);
+    }
+
+    [Fact]
+    public void One_trip_down_and_up_is_let_pass_and_no_more()
+    {
+        var board = Grounded(Board(), 2, 3);
+        Across(board, 0, 4);
+        Across(board, 1, 4);
+        Assert.Empty(RoutingReview.Of(board, Wide).Remarks);
+
+        foreach (var x in new[] { 15, 25 }) board.CreateVia(P(x, 13), Mm(0.5), Mm(0.25), 1, 4, "A0");
+        Assert.Equal((RoutingFlaw.NeedlessVias, "A0", 2.0), RoutingReview.Of(board, Wide).Remarks.Where(r => r.Kind == RoutingFlaw.NeedlessVias).Select(r => (r.Kind, r.Subject, r.Amount)).Single());
+    }
+
+    [Fact]
+    public void Signals_of_a_bus_all_over_the_layers_are_a_spread_group()
+    {
+        var board = Grounded(Board(6), 2, 5);
+        Across(board, 0);
+        Across(board, 1);
+        Across(board, 2, 3);
+        Across(board, 3, 6);
+
+        var spread = Assert.Single(RoutingReview.Of(board, Wide).Remarks);
+
+        Assert.Equal((RoutingFlaw.SpreadGroup, "U1 to U2", 3.0), (spread.Kind, spread.Subject, spread.Amount));
+    }
+
+    [Fact]
+    public void A_signal_through_a_supplys_area_cuts_it()
+    {
+        var board = Grounded(Board(), 2);
+        foreach (var x in new[] { 15, 20, 25 }) board.AddPad("VCC", x, 9.6, 0.4, 0.4);
+        board.AddZone("VCC", 1, Box(12, 7.5, 28, 9.8), Box(12, 10.2, 28, 14));
+        Across(board, 2);   // at y 9: along the lower part
+        board.TrackList[^1].Start = P(5, 9);
+
+        var cut = Assert.Single(RoutingReview.Of(board, Wide).Remarks);
+
+        Assert.Equal((RoutingFlaw.CutSupply, "VCC", 16), (cut.Kind, cut.Subject, Math.Round(cut.Amount)));
+    }
+
+    [Fact]
+    public void Signals_between_the_same_parts_are_a_group_through_the_resistors_in_their_way()
+    {
+        var board = Board();
+        for (var i = 0; i < 3; i++)
+        {
+            // From U1 through a resistor to U3, beside those from U1 to U2.
+            var r = board.AddPart($"R{i}", 10, 2 + 2 * i);
+            board.AddPad(r, $"D{i}", -0.5, 0, 0.4, 0.4);
+            board.AddPad(r, $"D{i}_R", 0.5, 0, 0.4, 0.4);
+            board.AddPad(board.PartList[0], $"D{i}", 1, -7 + 2 * i, 0.4, 0.4);
+        }
+        var u3 = board.AddPart("U3", 20, 3);
+        for (var i = 0; i < 3; i++) board.AddPad(u3, $"D{i}_R", 0, i, 0.4, 0.4);
+        board.AddPad(u3, "GND", 3, 0);
+
+        var groups = NetGroup.Find(board);
+
+        Assert.Equal(2, groups.Count);
+        Assert.Equal(("U1,U3", "D0,D0_R,D1,D1_R,D2,D2_R", false), (string.Join(',', groups[0].Between), string.Join(',', groups[0].Nets), groups[0].IsFast));
+        Assert.Equal(("U1,U2", "A0,A1,A2,A3", true), (string.Join(',', groups[1].Between), string.Join(',', groups[1].Nets), groups[1].IsFast));
+        Assert.Empty(NetGroup.Find(board, least: 5));
+    }
+}

@@ -105,9 +105,56 @@ public sealed class PairTests
     }
 
     [Fact]
-    public void A_pair_over_its_uncoupled_length_starts_nearer_its_pads()
+    public void A_pair_goes_straight_through_the_parts_in_its_way()
     {
-        // Obstacles beside the pads make it cheaper to come together further on, until the rule says how far apart they may run.
+        // As at a socket: a choke, two arrestors and two capacitors hard behind each other, all in line.
+        var board = Board();
+        foreach (var x in new[] { 6.7, 8.5, 10.3 })
+        {
+            board.AddPad("D_P", x, 10.5, 0.8, 0.6);
+            board.AddPad("D_N", x, 9.5, 0.8, 0.6);
+        }
+
+        var result = RouteAndCheck(board);
+
+        Assert.Empty(result.Vias);
+        foreach (var net in new[] { "D_P", "D_N" })
+            Assert.All(result.Tracks.Where(t => t.NetName == net && t.End.X < Mm(10.4) && t.Start.X < Mm(10.4)), t => Assert.Equal(net == "D_P" ? 10.5 : 9.5, t.Start.Y.ToMm(), 3));
+        Assert.InRange(Assert.Single(result.Pairs).PositiveLength.ToMm(), 30, 31.5);
+    }
+
+    [Fact]
+    public void A_pair_from_pads_far_apart_still_runs_together()
+    {
+        // The pads of a connector with others between them.
+        var board = Board();
+        board.PadList.RemoveRange(0, 2);
+        var plug = board.AddPart("J1", 5, 10);
+        board.AddPad(plug, "D_P", 0, 2, 0.6, 2);
+        board.AddPad(plug, "D_N", 0, -2, 0.6, 2);
+
+        var pair = Assert.Single(RouteAndCheck(board).Pairs);
+
+        Assert.InRange(pair.CoupledLength.ToMm(), 24, 30);
+        Assert.InRange(Math.Abs((pair.PositiveLength - pair.NegativeLength).ToMm()), 0, 1);
+    }
+
+    [Fact]
+    public void A_pair_shut_in_goes_down_beside_its_pads_together()
+    {
+        var board = Board();
+        foreach (var x in new[] { 3.0, 7.0 }) board.CreateTrack(P(x, 0.5), P(x, 19.5), Mm(0.2), 1);
+
+        var result = RouteAndCheck(board);
+
+        Assert.Equal((2, 2), (result.Vias.Count(v => v.NetName == "D_P"), result.Vias.Count(v => v.NetName == "D_N")));
+        Assert.InRange(Assert.Single(result.Pairs).UncoupledLength.ToMm(), 0, 5);
+    }
+
+    [Fact]
+    public void A_pair_comes_together_as_near_its_pads_as_there_is_room_for()
+    {
+        // An obstacle right in front of the pads on either side.
         Coord Uncoupled(double most)
         {
             var board = Board();
@@ -119,8 +166,6 @@ public sealed class PairTests
             return Assert.Single(result.Pairs).UncoupledLength;
         }
 
-        var (loose, tight) = (Uncoupled(100), Uncoupled(0.5));
-
-        Assert.True(tight < loose, $"{tight} is not under {loose}");
+        Assert.All(new[] { Uncoupled(100), Uncoupled(0.5) }, u => Assert.InRange(u.ToMm(), 0, 3));
     }
 }

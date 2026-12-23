@@ -10,9 +10,7 @@ namespace OriginalCircuit.Eda.Layout;
 public sealed partial class Autorouter
 {
     private const double GatherReach = 3 * LayoutBoard.Millimetre;   // how far from its pads the side-by-side part may start
-    private const float GatherCost = 3;                              // what a millimetre of that costs, against one of track
 
-    private bool _partnerStays;
     private float _gather = 1;   // how many times as dear that is just now
 
     private sealed class PairPlan
@@ -139,88 +137,16 @@ public sealed partial class Autorouter
     {
         static List<CopperShape>? IslandOf(NetPlan net, CopperShape pad) => net.Islands.FirstOrDefault(i => i.Any(s => ReferenceEquals(s.Source, pad.Source)));
         var ways = pair.Ports.SelectMany((a, i) => pair.Ports.Skip(i + 1).Select(b => (A: a, B: b, Distance: Distance(a.Middle, b.Middle))))
-            .Where(w => w.Distance > Math.Max(2 * LayoutBoard.Millimetre, Distance(w.A.Across, default) + Distance(w.B.Across, default))).OrderBy(w => w.Distance).ToList();
-        foreach (var (a, b, _) in ways)
+            .OrderBy(w => w.Distance).ToList();
+        foreach (var (a, b, distance) in ways)
         {
             if (ReferenceEquals(IslandOf(pair.P, a.P), IslandOf(pair.P, b.P)) || ReferenceEquals(IslandOf(pair.N, a.N), IslandOf(pair.N, b.N))) continue;
-            // Where the pads cannot be led to the ends found, ends further off, or nearer, may do.
-            var asked = _gather;
-            foreach (var times in new[] { 1f, 0.2f, 4f })
-            {
-                _gather = asked * times;
-                if (FindTrunk(pair, a, b, congestion) is not { } trunk) break;
-                if (Attach(pair, trunk, a, b, true) || Attach(pair, trunk, a, b, false)) break;
-            }
-            _gather = asked;
+            // Two ports as near as that leave no room to come together between them.
+            var isShort = distance <= Math.Max(2 * LayoutBoard.Millimetre, Distance(a.Across, default) + Distance(b.Across, default));
+            Lay(pair, a, b, congestion, isShort);
         }
         Join(pair.P, congestion);
         Join(pair.N, congestion);
-
-        bool Attach(PairPlan pair, (Wiring P, Wiring N) trunk, Port a, Port b, bool positiveFirst)
-        {
-            var before = pair.P.Routes.Concat(pair.N.Routes).ToHashSet();
-            Add(trunk.P);
-            Add(trunk.N);
-            pair.P.Islands.Add([.. trunk.P.Shapes]);
-            pair.N.Islands.Add([.. trunk.N.Shapes]);
-            _partnerStays = true;
-            (NetPlan Net, Wiring Trunk, CopperShape Pad, int End)[] legs = [(pair.P, trunk.P, a.P, 0), (pair.N, trunk.N, a.N, 0), (pair.P, trunk.P, b.P, 1), (pair.N, trunk.N, b.N, 1)];
-            var joined = legs.OrderBy(l => ReferenceEquals(l.Net, pair.P) != positiveFirst).All(l =>
-            {
-                var end = l.Trunk.Ends![l.End];
-                var at = l.Trunk.Shapes.Where(s => s.Kind == PcbScopeTest.Track && (Distance(s.Lines[0].A, end) < 1 || Distance(s.Lines[0].B, end) < 1)).ToList();
-                return IslandOf(l.Net, l.Pad) is { } island && (island.Any(at.Contains) || Connect(l.Net, island, [at], congestion, quiet: true));
-            });
-            _partnerStays = false;
-            if (joined) return true;
-            foreach (var r in pair.P.Routes.Concat(pair.N.Routes).Where(r => !before.Contains(r)).ToList()) Remove(r);
-            FindIslands(pair.P);
-            return false;
-        }
-    }
-
-    // Finds a way for the two side by side between two ports, with either net on the left; the cheaper is the one that need not
-    // cross over at its ends.
-    private (Wiring P, Wiring N)? FindTrunk(PairPlan pair, Port a, Port b, float congestion)
-    {
-        var whole = pair.Whole;
-        var apart = Distance(a.Middle, b.Middle);
-        var narrow = whole.MinWidths.Zip(whole.Widths).Any(w => w.First < w.Second - 1);
-        foreach (var margin in new[] { Math.Max(4 * LayoutBoard.Millimetre, apart * 0.4), Math.Max(12 * LayoutBoard.Millimetre, apart) })
-            foreach (var least in narrow ? new[] { false, true } : [false])
-            {
-                var (widths, sides) = least ? (whole.MinWidths, pair.LeastSides) : (whole.Widths, pair.Sides);
-                Draw(whole, widths, (pair.ViasApart + whole.ViaDiameter.ToRaw()) / 2, (pair.ViasApart + whole.ViaHole.ToRaw()) / 2,
-                    Math.Min(a.Middle.X, b.Middle.X) - margin, Math.Min(a.Middle.Y, b.Middle.Y) - margin, Math.Max(a.Middle.X, b.Middle.X) + margin, Math.Max(a.Middle.Y, b.Middle.Y) + margin, pair);
-                Dictionary<int, float> Gather(Port port)
-                {
-                    var cells = new Dictionary<int, float>();
-                    foreach (var (cell, distance) in _search.CellsWithin(port.Middle, Math.Max(GatherReach, Distance(port.Across, default) * 1.5)))
-                        for (var slot = 0; slot < whole.Layers.Length; slot++)
-                            cells[_search.NodeOf(slot, cell)] = GatherCost * _gather * (float)(distance / LayoutBoard.Millimetre) + (port.Layers.Contains(whole.Layers[slot]) ? 0 : 2 * (float)_options.ViaCost.ToMm());
-                    return cells;
-                }
-                var (starts, goals) = (Gather(a), Gather(b));
-                foreach (var node in goals.Keys) _search.SetGoal(_search.Split(node).Slot, _search.Split(node).Cell);
-                (float Cost, List<int> Path, int Sign)? best = null;
-                foreach (var sign in new[] { 1, -1 })
-                {
-                    // Leaving the pads behind, or making for them, with the positive net on its own side.
-                    bool Fits(Port port, int node, int direction, int way)
-                    {
-                        var (dx, dy) = Steering.Step(direction);
-                        var length = Math.Sqrt(dx * dx + dy * dy);
-                        var from = _search.Centre(_search.Split(node).Cell) - port.Middle;
-                        return way * (dx * from.X + dy * from.Y) >= -_pitch && sign * (dx * port.Across.Y - dy * port.Across.X) >= 0.35 * length * Distance(port.Across, default);
-                    }
-                    var end = _search.Run(starts.Select(s => (s.Key, s.Value)), 2 * (float)ViaCost(pair.P.Net), InPadCost, congestion, Across(), Along(), _ct,
-                        new Steering { GoalCost = goals, TurnSteps = (int)Math.Ceiling(1.5 * widths.Max() / _pitch), Leaves = (node, d) => Fits(a, node, d, 1), Arrives = (node, d) => Fits(b, node, d, -1) });
-                    if (end >= 0 && _search.CostOf(end) + goals[end] is var cost && (best is null || cost < best.Value.Cost)) best = (cost, _search.PathTo(end), sign);
-                }
-                if (best is not { } found) continue;
-                if (Split(pair, found.Path, sides, found.Sign) is { } trunk) return trunk;
-            }
-        return null;
     }
 
     // The two tracks, and vias, of a way found for both.
@@ -236,13 +162,13 @@ public sealed partial class Autorouter
         for (var i = 0; i < runs.Count; i++) runs[i] = (runs[i].Slot, Tidy(runs[i].Points));
         if (runs.Any(r => r.Points.Count < 2)) return null;
 
-        Wiring? Side(NetPlan net, int side)
+        Wiring? Side(NetPlan net, int side, bool blunt)
         {
             var lines = new List<List<Pt>>();
             var vias = new List<RoutedVia>();
             foreach (var (slot, points) in runs)
             {
-                if (Beside(points, side * (sides[slot].Width + sides[slot].Gap) / 2) is not { } line) return null;
+                if (Beside(points, side * (sides[slot].Width + sides[slot].Gap) / 2, blunt) is not { } line) return null;
                 lines.Add(line);
             }
             for (var i = 0; i + 1 < runs.Count; i++)
@@ -258,14 +184,25 @@ public sealed partial class Autorouter
             }
             var route = new Wiring { Net = net, Vias = vias, Ends = [lines[0][0], lines[^1][^1]] };
             for (var i = 0; i < runs.Count; i++) route.Runs.Add((pair.Whole.Layers[runs[i].Slot], Tidy(lines[i]), sides[runs[i].Slot].Width));
+            route.Coupled = LengthOf(route);
             Shape(route);
             return route;
         }
-        if (Side(pair.P, sign) is not { } p || Side(pair.N, -sign) is not { } n || Obstructed(p) || Obstructed(n)) return null;
+        // On the outside of a bend a corner reaches farther out than the way as a whole does. Where there is no room for that it is cut off.
+        foreach (var blunt in new[] { false, true })
+            if (Side(pair.P, sign, blunt) is { } p && Side(pair.N, -sign, blunt) is { } n && !Obstructed(p) && !Obstructed(n) && !TooNear(p, n)) return (p, n);
+        return null;
+    }
+
+    private static double LengthOf(Wiring route) => route.Runs.Sum(r => r.Points.Zip(r.Points.Skip(1)).Sum(s => Distance(s.First, s.Second)));
+
+    // Whether the two of a pair come too near each other.
+    private bool TooNear(Wiring p, Wiring n)
+    {
         foreach (var s in p.Shapes)
             foreach (var t in n.Shapes)
-                if (s.Layer == t.Layer && _rules.Clearance(s, t) is var gap && CopperShape.Gap(s, t, gap).Gap < gap - 2) return null;
-        return (p, n);
+                if (s.Layer == t.Layer && _rules.Clearance(s, t) is var gap && CopperShape.Gap(s, t, gap).Gap < gap - 2) return true;
+        return false;
     }
 
     private static Pt Unit(Pt v) => Distance(v, default) is var l && l > 0 ? v * (1 / l) : v;
@@ -289,7 +226,7 @@ public sealed partial class Autorouter
     }
 
     // The line at a distance to the left of another, its corners where the shifted pieces meet.
-    private static List<Pt>? Beside(List<Pt> points, double distance)
+    private static List<Pt>? Beside(List<Pt> points, double distance, bool blunt = false)
     {
         var pieces = points.Zip(points.Skip(1)).Select(s => (Way: Unit(s.Second - s.First), s.First, s.Second))
             .Select(s => (s.Way, From: s.First + new Pt(-s.Way.Y, s.Way.X) * distance, To: s.Second + new Pt(-s.Way.Y, s.Way.X) * distance)).ToList();
@@ -307,15 +244,46 @@ public sealed partial class Autorouter
             line.Add(pieces[^1].To);
             // A piece the turns at its ends leave nothing of goes, and its neighbours meet instead.
             var gone = Enumerable.Range(0, pieces.Count).FirstOrDefault(i => (line[i + 1].X - line[i].X) * pieces[i].Way.X + (line[i + 1].Y - line[i].Y) * pieces[i].Way.Y < -1, -1);
-            if (gone < 0) return line;
+            if (gone < 0) return blunt ? Tidy(Blunt(line, distance)) : line;
             pieces.RemoveAt(gone);
             if (pieces.Count == 0) return null;
         }
     }
 
+    // Cuts the corners off that turn away from the side the line was shifted to.
+    private static List<Pt> Blunt(List<Pt> line, double distance)
+    {
+        (Pt Into, Pt Out, double Back) Corner(int i)
+        {
+            if (i <= 0 || i >= line.Count - 1) return default;
+            Pt u = Unit(line[i] - line[i - 1]), v = Unit(line[i + 1] - line[i]);
+            double turn = u.X * v.Y - u.Y * v.X, along = u.X * v.X + u.Y * v.Y;
+            // Half the angle's tangent times the distance is how far the corner is from where the whole way bends.
+            return (u, v, turn * distance < 0 ? Math.Abs(distance) * Math.Abs(turn) / (1 + along) : 0);
+        }
+        // What two corners would take of a short piece they share.
+        double Room(int i, double back, double next) => back + next is var both && both > 0 && Distance(line[i], line[i + 1]) is var length && both > length ? length * back / both : back;
+        var cut = new List<Pt> { line[0] };
+        for (var i = 1; i + 1 < line.Count; i++)
+        {
+            var (u, v, back) = Corner(i);
+            back = Math.Min(Room(i - 1, back, Corner(i - 1).Back), Room(i, back, Corner(i + 1).Back));
+            if (back > 1) cut.AddRange([line[i] - u * back, line[i] + v * back]);
+            else cut.Add(line[i]);
+        }
+        cut.Add(line[^1]);
+        return cut;
+    }
+
+    // How far a pair goes straight on at its ends, or the track on the inside of a bend there would have none of it left.
+    private int EndSteps((double Width, double Gap)[] sides) => (int)Math.Ceiling(sides.Max(s => s.Width + s.Gap) / 2 / _pitch) + 1;
+
+    // The same round a layer change, for its tracks to spread to the vias.
+    private int ViaSteps(PairPlan pair) => (int)Math.Ceiling(pair.ViasApart / 2 / _pitch);
+
     private static RoutedPair Report(PairPlan pair)
     {
         static Coord Length(IEnumerable<Wiring> routes) => Coord.FromRaw((int)routes.Sum(r => r.Runs.Sum(run => run.Points.Zip(run.Points.Skip(1)).Sum(s => Distance(s.First, s.Second)))));
-        return new RoutedPair(pair.Name, Length(pair.P.Routes), Length(pair.N.Routes), Length(pair.P.Routes.Where(r => r.Ends is not null)), pair.MaxUncoupled);
+        return new RoutedPair(pair.Name, Length(pair.P.Routes), Length(pair.N.Routes), Coord.FromRaw((int)pair.P.Routes.Sum(r => r.Coupled)), pair.MaxUncoupled);
     }
 }
