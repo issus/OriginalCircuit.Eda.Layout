@@ -51,6 +51,13 @@ public sealed record RoutingOptions
     /// </summary>
     public Func<object, bool>? MayMove { get; init; }
 
+    /// <summary>
+    /// For <see cref="Autorouter.RouteAndPour"/>: whether routing already on the board that walls in a connection may move, though
+    /// <see cref="MayMove"/> does not name it. It is moved only where that leaves less unjoined, and its nets are routed again.
+    /// Differential pairs, and tracks and vias that cannot be moved, stay.
+    /// </summary>
+    public bool MakeWay { get; init; }
+
     /// <summary>What to do otherwise for some nets; null, or a null answer, for nothing. See also <see cref="Areas"/>.</summary>
     public Func<string, NetRouting?>? ForNet { get; init; }
 
@@ -146,7 +153,11 @@ public sealed record RoutedPair(string Name, Coord PositiveLength, Coord Negativ
 /// <param name="At">Where it is.</param>
 /// <param name="Reason">Why.</param>
 /// <param name="Blockers">What walls it in, the most in the way first.</param>
-public sealed record RoutingFailure(string NetName, string From, CoordPoint At, string Reason, IReadOnlyList<string> Blockers);
+public sealed record RoutingFailure(string NetName, string From, CoordPoint At, string Reason, IReadOnlyList<string> Blockers)
+{
+    // The board's tracks and vias among what walls it in.
+    internal IReadOnlyList<object> Walls { get; init; } = [];
+}
 
 /// <summary>What the router made. Nothing is on the board until <see cref="Apply"/>.</summary>
 /// <param name="Tracks">The tracks.</param>

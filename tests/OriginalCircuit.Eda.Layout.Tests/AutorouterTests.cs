@@ -218,6 +218,50 @@ public sealed class AutorouterTests
         Assert.All(BoardConnectivity.Find(board), n => Assert.Single(n.Value));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void What_walls_a_pad_in_makes_way_when_it_may(bool makeWay)
+    {
+        // B's track shuts A's pad in against the board's edge, though it could go the short way behind it.
+        var board = new TestBoard(20, 20, 1);
+        board.AddPad("A", 5, 10);
+        board.AddPad("A", 17, 10);
+        board.AddPad("B", 0.7, 3);
+        board.AddPad("B", 0.7, 17);
+        board.AddPad("C", 10, 1.5);
+        board.AddPad("C", 18, 1.5);
+        foreach (var (x0, y0, x1, y1) in new[] { (0.7, 3.0, 8.0, 3.0), (8.0, 3.0, 8.0, 17.0), (8.0, 17.0, 0.7, 17.0) }) board.CreateTrack(P(x0, y0), P(x1, y1), Mm(0.2), 1, "B");
+        var kept = board.CreateTrack(P(10, 1.5), P(18, 1.5), Mm(0.2), 1, "C");
+
+        var rounds = Autorouter.RouteAndPour(board, () => { }, new RoutingOptions { Nets = ["A"], MakeWay = makeWay });
+
+        Assert.Equal(makeWay, rounds[^1].IsComplete);
+        Assert.Equal(makeWay ? 1 : 2, BoardConnectivity.Find(board)["A"].Count);
+        Assert.Single(BoardConnectivity.Find(board)["B"]);
+        Assert.Contains(kept, board.TrackList);
+        Assert.Empty(ClearanceCheck.Run(board));
+        if (!makeWay) Assert.Equal(4, board.TrackList.Count);
+    }
+
+    [Fact]
+    public void What_walls_a_pad_in_stays_when_moving_it_gains_nothing()
+    {
+        // B can only go where it is: the board ends just behind A's pad.
+        var board = new TestBoard(20, 20, 1);
+        board.AddPad("A", 1, 10, 1.6, 1);
+        board.AddPad("A", 17, 10);
+        board.AddPad("B", 0.7, 3);
+        board.AddPad("B", 0.7, 17);
+        foreach (var (x0, y0, x1, y1) in new[] { (0.7, 3.0, 8.0, 3.0), (8.0, 3.0, 8.0, 17.0), (8.0, 17.0, 0.7, 17.0) }) board.CreateTrack(P(x0, y0), P(x1, y1), Mm(0.2), 1, "B");
+        var before = board.TrackList.ToList();
+
+        var rounds = Autorouter.RouteAndPour(board, () => { }, new RoutingOptions { Nets = ["A"], MakeWay = true });
+
+        Assert.False(rounds[^1].IsComplete);
+        Assert.Equal(before, board.TrackList);
+    }
+
     [Fact]
     public void What_is_not_in_the_way_does_not_move()
     {

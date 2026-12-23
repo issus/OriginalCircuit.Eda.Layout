@@ -274,17 +274,53 @@ public sealed partial class Autorouter
         options ??= new RoutingOptions();
         var laid = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var results = new List<RoutingResult>();
+        // What was there before and may make way: single objects, and whole nets.
+        var loose = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var looseNets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pairNets = board.DifferentialPairs.SelectMany(p => new[] { p.PositiveNetName, p.NegativeNetName }).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var poured = board.Zones.Select(z => z.NetName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var unjoined = int.MaxValue;
         pour();
         for (var round = 0; round < rounds; round++)
         {
-            var result = new Autorouter(board, options with { MayMove = o => laid.Contains(o) || options.MayMove?.Invoke(o) == true }).Route(progress, cancellationToken);
+            var result = new Autorouter(board, options with
+            {
+                MayMove = o => MayMove(o) || loose.Contains(o) || NetOf(o) is { } net && looseNets.Contains(net),
+                Nets = options.Nets is null ? null : [.. options.Nets, .. looseNets, .. loose.Select(NetOf).OfType<string>()],
+            }).Route(progress, cancellationToken);
+            var more = options.MakeWay && Loosen(result.Failures);
+            if (result.Removed.Any(o => !MayMove(o)) && result.Failures.Count >= unjoined)
+            {
+                // It moved what was there for nothing: leave the board as it is, and see what else could make way.
+                if (more) continue;
+                break;
+            }
             results.Add(result);
-            if (result.Connections == 0 && result.Removed.Count == 0) break;
+            unjoined = result.Failures.Count;
+            if (result.Connections == 0 && result.Removed.Count == 0)
+            {
+                if (more) continue;
+                break;
+            }
             laid.ExceptWith(result.Removed);
             laid.UnionWith(result.Apply(board));
             pour();
         }
         return results;
+
+        bool MayMove(object o) => laid.Contains(o) || options.MayMove?.Invoke(o) == true;
+        static string? NetOf(object o) => o switch { IPcbTrack t => t.NetName, IPcbVia v => v.NetName, _ => null };
+
+        // Lets go of what walls in the failed connections; false when all of it already was. A net with a pour can be large, and
+        // its copper mostly has nothing to do with this: of that, only what is in the way.
+        bool Loosen(IEnumerable<RoutingFailure> failures)
+        {
+            var more = false;
+            foreach (var o in failures.SelectMany(f => f.Walls))
+                if (NetOf(o) is { } net && !pairNets.Contains(net) && !MayMove(o))
+                    more |= poured.Contains(net) ? loose.Add(o) : looseNets.Add(net);
+            return more;
+        }
     }
 
     private void JoinAll(NetPlan net, float congestion)
@@ -400,7 +436,7 @@ public sealed partial class Autorouter
             && Search(back2) < 0 && _search.Explored < explored)
             (at, blockers) = (far, Blockers(net));
         net.Failures[pad.Source] = new RoutingFailure(net.Net, LayoutBoard.Describe(at), Middle(at).ToCoordPoint(),
-            _keepAll ? "Every way is taken by other tracks." : "There is no way through.", blockers);
+            _keepAll ? "Every way is taken by other tracks." : "There is no way through.", blockers.Names) { Walls = blockers.Walls };
         return null;
     }
 
@@ -697,8 +733,9 @@ public sealed partial class Autorouter
     }
 
     // What the last search ran up against.
-    private List<string> Blockers(NetPlan net)
+    private (List<string> Names, List<object> Walls) Blockers(NetPlan net)
     {
+        var objects = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var walls = new Dictionary<string, int>();
         var (x0, y0, x1, y1) = _search.Bounds;
         for (var slot = 0; slot < net.Layers.Length; slot++)
@@ -708,10 +745,13 @@ public sealed partial class Autorouter
             {
                 if (s.Kind == PcbScopeTest.Zone || !s.IsBareHole && string.Equals(s.Net, net.Net, StringComparison.OrdinalIgnoreCase)) continue;
                 var n = _search.ReachedNear(slot, s, _rules.Clearance(track, s) + net.Widths[slot] / 2 + 1.5 * _pitch);
-                if (n > 0) walls[LayoutBoard.Describe(s) + " on " + _board.LayerName(s.Layer)] = walls.GetValueOrDefault(LayoutBoard.Describe(s) + " on " + _board.LayerName(s.Layer)) + n;
+                if (n <= 0) continue;
+                var name = LayoutBoard.Describe(s) + " on " + _board.LayerName(s.Layer);
+                walls[name] = walls.GetValueOrDefault(name) + n;
+                if (s.Source is IPcbTrack or IPcbVia) objects.Add(s.Source);
             }
         }
-        return walls.OrderByDescending(w => w.Value).ThenBy(w => w.Key, StringComparer.Ordinal).Take(6).Select(w => w.Key).ToList();
+        return (walls.OrderByDescending(w => w.Value).ThenBy(w => w.Key, StringComparer.Ordinal).Take(6).Select(w => w.Key).ToList(), objects.ToList());
     }
 
     // Takes corners out of a net's tracks where there is room, as long as all that was joined stays joined.

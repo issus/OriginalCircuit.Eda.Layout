@@ -46,7 +46,8 @@ a board with zones is routed and poured in turn until all is joined:
 var rounds = Autorouter.RouteAndPour(board, pour: () => altiumBoard.PourAll());
 ```
 
-Each round may move what the ones before it laid. Inner layers that one net's copper mostly fills are not routed on; name `Layers`
+Each round may move what the ones before it laid. With `MakeWay` it may also move what was on the board before and walls a
+connection in, as long as fewer are then left open. Inner layers that one net's copper mostly fills are not routed on; name `Layers`
 to choose yourself.
 
 ## Checks
