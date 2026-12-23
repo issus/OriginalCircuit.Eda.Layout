@@ -259,8 +259,8 @@ public sealed class BoardReport
     {
         const double cell = LayoutBoard.Millimetre, near = 0.01 * LayoutBoard.Millimetre;
         static (long, long) CellOf(Pt p) => ((long)Math.Floor(p.X / cell), (long)Math.Floor(p.Y / cell));
-        var all = board.Tracks.SelectMany(t => new[] { (t.Layer, At: t.Start, t.NetName), (t.Layer, At: t.End, t.NetName) })
-            .Concat(board.Arcs.SelectMany(a => new[] { a.StartAngle, a.EndAngle }.Select(d => (a.Layer, At: new CoordPoint(a.Center.X + a.Radius, a.Center.Y).RotateAround(a.Center, d), a.NetName)))).ToList();
+        var all = board.Tracks.SelectMany(t => new[] { (t.Layer, At: t.Start, t.NetName, Other: (CoordPoint?)t.End), (t.Layer, At: t.End, t.NetName, Other: (CoordPoint?)t.Start) })
+            .Concat(board.Arcs.SelectMany(a => new[] { a.StartAngle, a.EndAngle }.Select(d => (a.Layer, At: new CoordPoint(a.Center.X + a.Radius, a.Center.Y).RotateAround(a.Center, d), a.NetName, Other: (CoordPoint?)null)))).ToList();
         var ends = all.ToLookup(e => CellOf(Pt.Of(e.At)));
         foreach (var v in board.Vias)
         {
@@ -268,16 +268,18 @@ public sealed class BoardReport
             var (x, y) = CellOf(at);
             var r = v.Diameter.ToRaw() / 2.0;
             var reach = (int)Math.Ceiling(r / cell);
-            var here = new List<(int Layer, Pt At, double Off)>();
+            var here = new List<(int Layer, Pt At, double Off, bool GoesThere)>();
             for (var i = -reach; i <= reach; i++)
                 for (var j = -reach; j <= reach; j++)
                     foreach (var e in ends[(x + i, y + j)])
-                        if (string.Equals(e.NetName, v.NetName, StringComparison.OrdinalIgnoreCase) && NetGraph.Length(at, Pt.Of(e.At)) is var off && off < r) here.Add((e.Layer, Pt.Of(e.At), off));
+                        if (string.Equals(e.NetName, v.NetName, StringComparison.OrdinalIgnoreCase) && NetGraph.Length(at, Pt.Of(e.At)) is var off && off < r)
+                            // A short piece to the centre, from a pad's say, may begin within the via as well.
+                            here.Add((e.Layer, Pt.Of(e.At), off, e.Other is { } other && NetGraph.Length(at, Pt.Of(other)) <= near));
             var (count, most) = (0, 0.0);
             foreach (var layer in here.GroupBy(e => e.Layer))
             {
                 var reached = layer.Any(e => e.Off <= near);
-                foreach (var e in layer.Where(e => e.Off > near && !(reached && layer.Count(o => NetGraph.Length(o.At, e.At) <= near) > 1))) (count, most) = (count + 1, Math.Max(most, e.Off));
+                foreach (var e in layer.Where(e => e.Off > near && !e.GoesThere && !(reached && layer.Count(o => NetGraph.Length(o.At, e.At) <= near) > 1))) (count, most) = (count + 1, Math.Max(most, e.Off));
             }
             if (count > 0) yield return (v, count, most);
         }

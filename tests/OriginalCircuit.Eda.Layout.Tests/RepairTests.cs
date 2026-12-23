@@ -41,10 +41,13 @@ public class RepairTests
         Track(b, "A", 5, 11, 9.5, 11);                          // ends beside the via
         Track(b, "B", 10.05, 5, 10.05, 9);                      // another net's
         Assert.Empty(RoutingRepair.EndAtCentres(b, t => t.NetName == "B"));
+        Assert.Equal(1, BoardReport.Of(b).Count(ProblemKind.OffCentre));
         var added = Assert.Single(RoutingRepair.EndAtCentres(b));
         Assert.Equal((beside.End, P(10, 10), beside.Width, "A"), (added.Start, added.End, added.Width, added.NetName));
         Assert.Empty(RoutingRepair.EndAtCentres(b));
         Assert.Equal(5, b.TrackList.Count);
+        Track(b, "A", 10.1, 10.1, 10, 10);                      // begins beside it, and goes there
+        Assert.Equal(0, BoardReport.Of(b).Count(ProblemKind.OffCentre));
     }
 
     [Theory]
