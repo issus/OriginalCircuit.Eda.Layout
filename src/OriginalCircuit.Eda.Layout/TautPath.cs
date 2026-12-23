@@ -48,7 +48,7 @@ internal static class TautPath
             var peg = pegs[worst.Peg];
             var contact = new Contact(Far(worst.Peg, -1), Far(worst.Peg, 1), peg.At, peg.Distance, peg.Side, worst.Peg);
             // Round one it bends round already, only wider?
-            var there = new[] { worst.After, worst.After + 1 }.FirstOrDefault(i => contacts[i].Peg >= 0 && contacts[i].At == peg.At && contacts[i].Side == peg.Side, -1);
+            var there = new[] { worst.After, worst.After + 1 }.FirstOrDefault(i => Covers(peg, contacts[i]), -1);
             if (there >= 0) contacts[there] = contact;
             else contacts.Insert(worst.After + 1, contact);
             // Those it no longer bends round let go.
@@ -108,9 +108,11 @@ internal static class TautPath
             {
                 var peg = pegs[k];
                 if (peg.Across is null) continue;
-                if (peg.At == apex.At)
+                if (Same(apex, peg)) continue;
+                if (peg.At == apex.At || Covers(peg, apex))
                 {
-                    if (peg.Side == apex.Side && apex.Peg >= 0 && peg.Distance > apex.Distance) contacts[^1] = apex with { Distance = peg.Distance };
+                    // Round the wider one instead; what was passed on the way there may be in the way now, but that is seen to later.
+                    if (peg.Side == apex.Side && apex.Peg >= 0) contacts[^1] = Of(k);
                     continue;
                 }
                 var (p, q) = Tangent(apex, new Contact(peg.Gate, peg.Gate, peg.At, peg.Distance, peg.Side, k));
@@ -141,7 +143,10 @@ internal static class TautPath
 
     private static double Cross(Pt a, Pt b) => a.X * b.Y - a.Y * b.X;
 
-    private static bool Same(Contact c, Peg p) => c.At == p.At && c.Side == p.Side && c.Distance >= p.Distance - 1;
+    // What keeps clear of one does so of the other as well: the circle round it holds the other's. No line would touch both.
+    private static bool Same(Contact c, Peg p) => c.Peg >= 0 && c.Side == p.Side && c.Distance >= p.Distance + Between(c.At, p.At) - 1;
+    private static bool Covers(Peg p, Contact c) => c.Peg >= 0 && c.Side == p.Side && p.Distance >= c.Distance + Between(c.At, p.At) - 1;
+    private static double Between(Pt a, Pt b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
 
     private static Pt Unit(Pt a, Pt b)
     {

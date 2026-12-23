@@ -53,6 +53,7 @@ public sealed partial class Autorouter
         public double Order { get; set; }
         public int Turn { get; init; }                              // what was asked for: lower goes first
         public PairPlan? Pair { get; set; }
+        public BusPlan? Bus { get; set; }
     }
 
     /// <summary>Prepares to route a board.</summary>
@@ -79,6 +80,7 @@ public sealed partial class Autorouter
         foreach (var net in _board.ByNet.Select(g => g.Key).Where(n => _options.Nets is null || _options.Nets.Contains(n, StringComparer.OrdinalIgnoreCase)).Order(StringComparer.OrdinalIgnoreCase))
             _nets[net] = Plan(net);
 
+        PlanBuses();
         var used = _nets.Values.SelectMany(n => n.Widths).DefaultIfEmpty(_options.DefaultWidth.ToRaw()).Min();
         _pitch = _options.Grid?.ToRaw() ?? Math.Clamp(used * 0.9, 0.05 * LayoutBoard.Millimetre, 0.1 * LayoutBoard.Millimetre);
         double minX, minY, maxX, maxY;
@@ -126,7 +128,7 @@ public sealed partial class Autorouter
     {
         var layers = new List<(int Layer, double Width, double Min)>();
         var asked = _options.ForNet?.Invoke(net);
-        foreach (var layer in (asked?.Layers is { } own ? _board.Signal.Where(own.Contains) : _layers).Where(l => _rules.MayRoute(net, l)))
+        foreach (var layer in ((asked?.Layers ?? _options.Buses.FirstOrDefault(b => b.Nets.Contains(net, StringComparer.OrdinalIgnoreCase))?.Layers) is { } own ? _board.Signal.Where(own.Contains) : _layers).Where(l => _rules.MayRoute(net, l)))
         {
             if (_rules.PairGap(net, layer)?.Width is { } side) layers.Add((layer, side.Preferred.ToRaw(), side.Min.ToRaw()));
             else if (_rules.TrackWidth(net, layer) is { } w) layers.Add((layer, w.Preferred.ToRaw(), w.Min.ToRaw()));
@@ -641,6 +643,7 @@ public sealed partial class Autorouter
     private bool Free(NetPlan net, int layer, Pt a, Pt b, double width, bool amongRoutes = false)
     {
         var shape = new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = net.Net, Lines = [(a, b)], Radius = width / 2 }.Measure();
+        if (net.Bus is { } bus && bus.Pins.Any(p => CopperShape.SegmentDistance(a, b, p.A, p.B).D < width / 2 - 2)) return false;
         return !Hits(shape, _board.Index) && (!(amongRoutes || _keepAll) || !Hits(shape, _routed)) && !OffBoard(shape);
     }
 
@@ -847,6 +850,8 @@ public sealed partial class Autorouter
                     if (direct > length + 1 || direct > length - 1 && corners >= j - i - 1) continue;
                     if (result.Count > 1 && Sharp(result[^2], a, Distance(a, c) < 1 ? b : c) || j + 1 < points.Count && Sharp(Distance(c, b) < 1 ? a : c, b, points[j + 1])) continue;
                     if (!Free(net, layer, a, c, width, true) || !Free(net, layer, c, b, width, true)) continue;
+                    // Nor off the path of its bus.
+                    if (net.Bus is { Path.Length: > 0 } bus && bus.Off(a, c) + bus.Off(c, b) > Enumerable.Range(i, j - i).Sum(k => bus.Off(points[k], points[k + 1])) + _pitch) continue;
                     if (Tolls(net.Net, layer) is { } tolls && Toll(tolls, a, c) + Toll(tolls, c, b) > Enumerable.Range(i, j - i).Sum(k => Toll(tolls, points[k], points[k + 1])) + 0.5 * _pitch) continue;
                     (next, corner) = (j, c);
                     break;

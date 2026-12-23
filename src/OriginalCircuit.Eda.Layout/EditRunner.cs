@@ -302,7 +302,18 @@ internal sealed class EditRunner
         return !a.Flag("route", true) || plan.Nets.Count == 0 ? taken : $"{taken}; {Routed(new RoutingOptions { Nets = plan.Nets }, 10)}";
     }
 
-    public string Route(EditArguments a)
+    public string Route(EditArguments a) => Route(a, null);
+
+    public string Bus(EditArguments a)
+    {
+        var bus = new RoutingBus(a.Nets("nets"))
+        {
+            Path = a.Has("path") ? a.Places("path", 2).Select(p => p.At).ToList() : [], Corridor = a.MmOr("corridor"), Layers = a.Has("layers") ? a.Layers("layers") : null,
+        };
+        return Route(a, bus);
+    }
+
+    private string Route(EditArguments a, RoutingBus? bus)
     {
         var nets = a.Has("nets") ? a.Nets("nets") : null;
         if (a.Flag("replace", false))
@@ -315,7 +326,7 @@ internal sealed class EditRunner
         }
         var options = new RoutingOptions
         {
-            Nets = nets, Layers = a.Has("layers") ? a.Layers("layers") : null, MakeWay = a.Flag("makeWay", false), Grid = a.MmOr("grid"),
+            Nets = nets, Layers = a.Has("layers") ? a.Layers("layers") : null, MakeWay = a.Flag("makeWay", false), Grid = a.Has("grid") ? a.Mm("grid") : null, Buses = bus is null ? [] : [bus],
             TimeLimit = a.NumberOr("seconds") is { } s ? TimeSpan.FromSeconds(s) : null,
         };
         if (a.Has("viaCost")) options = options with { ViaCost = a.Mm("viaCost") };

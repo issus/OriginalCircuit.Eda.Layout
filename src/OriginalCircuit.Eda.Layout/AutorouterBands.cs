@@ -45,6 +45,7 @@ public sealed partial class Autorouter
     private readonly ShapeIndex _bandVias = new(LayoutBoard.Millimetre);
     private readonly Dictionary<CopperShape, BandRoute> _viaOwner = new(ReferenceEqualityComparer.Instance);
     private ShapeIndex? _holes;
+    private Dictionary<NetPlan, BandNet> _bandNets = [];
     private double _pressure;
 
     // Lays what it can of these nets as bands. What it cannot is left open, for the grid.
@@ -53,7 +54,7 @@ public sealed partial class Autorouter
         var poured = _document.Zones.Select(z => z.NetName).OfType<string>().Concat(_board.Planes.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plans = work.Where(n => n.Pair is null && !poured.Contains(n.Net) && !HasTolls(n) && !n.Islands.Any(i => i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
         if (!plans.Any(n => Open(n).Count > 1)) return;
-        var nets = Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList());
+        var nets = Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Bus?.Place ?? int.MaxValue).ThenBy(n => n.Bus?.Plans.IndexOf(n) ?? 0).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList());
 
         var queue = new Queue<BandNet>(nets.Where(n => Groups(n).Count > 1));
         var waiting = new HashSet<BandNet>(queue);
@@ -113,7 +114,8 @@ public sealed partial class Autorouter
     }
 
     // Where some places are dearer than others a band, pulled tight, would not keep to the cheap ones.
-    private bool HasTolls(NetPlan net) => net.Layers.Any(l => Tolls(net.Net, l) is not null);
+    // One in a bus keeps to that, though it may leave its reference.
+    private bool HasTolls(NetPlan net) => net.Layers.Any(l => Tolls(net.Net, l) is not null) && (net.Bus is null || _options.Areas.Any(a => a.AppliesTo?.Invoke(net.Net) ?? true));
 
     // Lays every route again with the others where they are: the first ones went round things that have since moved.
     private void Improve(List<BandNet> nets)
@@ -194,7 +196,7 @@ public sealed partial class Autorouter
     {
         var map = _maps[layer];
         var knot = map.Insert((long)at.X, (long)at.Y);
-        if (knot.Owners.Any(o => o.Shape is not { } s || !Same(s.Net, route.Net.Plan.Net))) return null;
+        if (knot.Owners.Any(o => o.For is null && (o.Shape is not { } s || !Same(s.Net, route.Net.Plan.Net)))) return null;
         knot.Owners.Add(new Obstacle { Shape = new CopperShape { Source = route, Kind = PcbScopeTest.Track, Layer = layer, Net = route.Net.Plan.Net, Lines = [(knot.At, knot.At)], Radius = width / 2 }.Measure() });
         map.Touch(knot);
         route.Knots.Add((layer, knot));
@@ -227,6 +229,12 @@ public sealed partial class Autorouter
             foreach (var (a, b) in s.Lines) map.AddWall(At(a, of), At(b, of), [of]);
             foreach (var area in s.Areas) foreach (var ring in area.Holes.Prepend(area.Outer)) Ring(ring, of);
         }
+        foreach (var bus in _nets.Values.Select(n => n.Bus).OfType<BusPlan>().Distinct().OrderBy(b => b.Place))
+            foreach (var (a, b) in bus.Pins)
+            {
+                var of = new Obstacle { For = bus.Nets };
+                map.AddWall(At(a, of), At(b, of), [of]);
+            }
         return map;
     }
 
@@ -253,7 +261,7 @@ public sealed partial class Autorouter
             _bandVias.Clear();
             _viaOwner.Clear();
             foreach (var layer in _board.Signal) _maps[layer] = Draw(layer);
-            var nets = plans.ToDictionary(p => p, Prepare);
+            var nets = _bandNets = plans.ToDictionary(p => p, Prepare);
             var before = stuck.Count;
             var places = new Dictionary<Sketch.Node, double>(ReferenceEqualityComparer.Instance);
             foreach (var (plan, wiring, strands) in laid)
@@ -327,7 +335,7 @@ public sealed partial class Autorouter
             {
                 var p = k == 0 ? strand.Points[0] : strand.Points[^1];
                 var v = ends[k] = map.Insert((long)p.X, (long)p.Y);
-                if (v.Owners.Any(o => o.Shape is not { } s || !Same(s.Net, plan.Net))) return false;
+                if (v.Owners.Any(o => o.For is null && (o.Shape is not { } s || !Same(s.Net, plan.Net)))) return false;
                 if (net.Pieces.FirstOrDefault(q => q.Any(e => e.Slot == slot && ReferenceEquals(e.Vertex, v))) is { } piece) route.Joins.Add(piece);
                 else if (!route.Vias.Any(q => (q.X, q.Y) == (v.X, v.Y)))
                 {
@@ -405,7 +413,7 @@ public sealed partial class Autorouter
     {
         double most = 0;
         foreach (var o in from)
-            most = Math.Max(most, o.Shape is not { } s ? width / 2 + (o.IsEdge ? _rules.EdgeClearance(look.Net, look.Layer, look.Kind) ?? 0 : 0)
+            most = Math.Max(most, o.For is { } nets ? nets.Contains(look.Net!) ? width / 2 : 0 : o.Shape is not { } s ? width / 2 + (o.IsEdge ? _rules.EdgeClearance(look.Net, look.Layer, look.Kind) ?? 0 : 0)
                 : Same(s.Net, look.Net) && !s.IsBareHole ? 0 : s.Radius + s.Slack + _rules.Clearance(look, s) + width / 2);
         return most;
     }
@@ -414,7 +422,7 @@ public sealed partial class Autorouter
     // go between them, and with one more when a gap is given on the side from that corner to the wall's start.
     private double RoomPast(Sketch map, int wall, int gap = -1, CopperShape? look = null, double width = 0)
     {
-        if (map.Walls(wall >> 1) is not { } walls) return double.PositiveInfinity;
+        if (Solid(map, wall >> 1) is not { } walls) return double.PositiveInfinity;
         Pt a = map.Origin(wall).At, b = map.Target(wall).At, c = map.Apex(wall).At, d = b - a;
         var length = Distance(a, b);
         var foot = ((c.X - a.X) * d.X + (c.Y - a.Y) * d.Y) / length;
@@ -478,7 +486,10 @@ public sealed partial class Autorouter
         return (from, Distance(map.Origin(h).At, map.Target(h).At) - from - to);
     }
 
-    private static bool Passable(Sketch map, int edge, string net) => map.Walls(edge) is not { } walls || walls.All(w => w.Shape is { IsBareHole: false } s && Same(s.Net, net));
+    private static bool Passable(Sketch map, int edge, string net) => map.Walls(edge) is not { } walls || walls.All(w => w.For is { } nets ? !nets.Contains(net) : w.Shape is { IsBareHole: false } s && Same(s.Net, net));
+
+    // The walls of an edge that are there for everyone.
+    private static IReadOnlyList<Obstacle>? Solid(Sketch map, int edge) => map.Walls(edge) is { } walls && walls.Any(w => w.For is null) ? walls : null;
 
     private double Worn(int layer, Pt at) => _worn.GetValueOrDefault((layer, (int)Math.Floor(at.X / HistoryCell), (int)Math.Floor(at.Y / HistoryCell)));
 
@@ -521,7 +532,15 @@ public sealed partial class Autorouter
         double Way(int slot, Pt a, Pt b)
         {
             double dx = Math.Abs(a.X - b.X) * across[slot], dy = Math.Abs(a.Y - b.Y) * along[slot];
-            return Math.Sqrt(dx * dx + dy * dy) / mm;
+            return Math.Sqrt(dx * dx + dy * dy) / mm * (plan.Bus is { } bus ? 1 + (OffPath - 1) * bus.Astray(a, b) : 1);
+        }
+        // Whether others of its bus have their places already, to run beside.
+        var follows = plan.Bus is not null && plan.Bus.Plans.Any(p => !ReferenceEquals(p, plan) && _bandNets.TryGetValue(p, out var other) && other.Routes.Count > 0);
+        bool IsBeside(Sketch map, int h, int gap)
+        {
+            for (var i = Math.Max(0, gap - 1); i <= gap && i < map.CountOn(h >> 1); i++)
+                if (map.Crossing(h, i).Band.Owner is BandRoute o && !ReferenceEquals(o.Net, net) && ReferenceEquals(o.Net.Plan.Bus, plan.Bus)) return true;
+            return false;
         }
         void Push(Hop hop)
         {
@@ -643,7 +662,9 @@ public sealed partial class Autorouter
                     if (facing >= 0) room = Math.Min(room, RoomPast(map, facing, map.Next(map.Next(facing)) == h ? g : hop.Gap, look, width));
                     if (room < -2) cost += _pressure * (1 - room / width);
                     cost += Worn(layer, place) * 0.5;
-                    Push(new Hop(at, slot, h ^ 1, n - g, place, hop.Cost + cost + Way(slot, hop.At, place), null, false));
+                    var way = Way(slot, hop.At, place);
+                    if (follows && !IsBeside(map, h, g)) way *= 1 + OffBus;
+                    Push(new Hop(at, slot, h ^ 1, n - g, place, hop.Cost + cost + way, null, false));
                 }
             }
             if (!vias || clean || hop.IsVia || plan.Layers.Length < 2 || corner is not null) return;
@@ -688,7 +709,7 @@ public sealed partial class Autorouter
             foreach (var h in face.Sides)
             {
                 if (Distance(map.Origin(h).At, at) < Keep(map.Origin(h), look, size) - 4) return false;
-                if (map.Walls(h >> 1) is { } walls && Distance(CopperShape.Closest(at, map.Origin(h).At, map.Target(h).At), at) < Keep(walls, look, size) - 4) return false;
+                if (Solid(map, h >> 1) is { } walls && Distance(CopperShape.Closest(at, map.Origin(h).At, map.Target(h).At), at) < Keep(walls, look, size) - 4) return false;
             }
             return true;
         }
@@ -1014,7 +1035,7 @@ public sealed partial class Autorouter
         foreach (var (layer, map) in _maps.OrderBy(m => m.Key))
             for (var h = 0; h < 2 * map.EdgeCount; h++)
             {
-                if (!map.Exists(h >> 1) || !map.IsFace(h) || map.Walls(h >> 1) is null || RoomPast(map, h) >= -2) continue;
+                if (!map.Exists(h >> 1) || !map.IsFace(h) || Solid(map, h >> 1) is null || RoomPast(map, h) >= -2) continue;
                 int across = map.Next(h), side = map.Next(across);
                 Wear(layer, CopperShape.Closest(map.Apex(h).At, map.Origin(h).At, map.Target(h).At), 1);
                 give.Add((BandRoute)Enumerable.Range(0, map.CountOn(side >> 1)).Select(i => map.Crossing(side, i)).Where(n => map.Partner(n, side)?.Edge == across >> 1)
@@ -1256,7 +1277,11 @@ public sealed partial class Autorouter
             {
                 double length = 0;
                 for (var k = i; k < j; k++) length += Distance(points[k], points[k + 1]);
-                if (Steps(points[i], points[j], result.Count > 1 ? result[^2] : null, j + 1 < points.Count ? points[j + 1] : null, length * 1.09 + 1, j == i + 1 ? 3 : 0) is { } steps) (next, way) = (j, steps);
+                if (Steps(points[i], points[j], result.Count > 1 ? result[^2] : null, j + 1 < points.Count ? points[j + 1] : null, length * 1.09 + 1, j == i + 1 ? 3 : 0) is not { } steps) continue;
+                // One in a bus stays on its path but for the corners.
+                if (net.Bus is { Path.Length: > 0 } bus && Off(steps.Prepend(points[i]).Append(points[j])) > Off(points.Skip(i).Take(j - i + 1)) + 0.2 * length) continue;
+                (next, way) = (j, steps);
+                double Off(IEnumerable<Pt> line) => line.Zip(line.Skip(1)).Sum(s => bus.Off(s.First, s.Second));
             }
             result.AddRange(way);
             result.Add(points[next]);

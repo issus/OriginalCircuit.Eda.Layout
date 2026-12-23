@@ -69,6 +69,7 @@ public sealed class BoardEdits
         new("deadEnds", "nets?", "Takes up the tracks and vias that lead nowhere. Zones that have to be are poured first, as a track may end on one.", (r, a) => r.DeadEnds(a)),
         new("repair", "nets? pairs? route?", "Takes up routing that clashes, as after parts have moved, and routes those nets again unless \"route\" is false.", (r, a) => r.Repair(a)),
         new("route", "nets? layers? makeWay? replace? seconds? grid? viaCost? rounds?", "Routes what is open. \"replace\" takes the nets' routing up first; \"makeWay\" lets other routing be moved.", (r, a) => r.Route(a)),
+        new("bus", "nets path? layers? corridor? makeWay? replace? seconds? viaCost? rounds?", "Routes nets side by side, along a \"path\" of places when one is given, in a strip \"corridor\" mm wide.", (r, a) => r.Bus(a)),
         new("fanOut", "parts reach?", "Gives inner pads and supply pads of large parts a via each.", (r, a) => r.FanOut(a)),
         new("stitch", "area? net? pad? pitch? count? diameter? hole? touchPads?", "Joins a net's layers with vias, over an area or under a pad.", (r, a) => r.Stitch(a)),
         new("returnVias", "nets? within?", "Adds ground vias beside signals that change to a layer with another reference.", (r, a) => r.ReturnVias(a)),

@@ -76,6 +76,9 @@ public sealed record RoutingOptions
     /// <summary>What to do otherwise for some nets; null, or a null answer, for nothing. See also <see cref="Areas"/>.</summary>
     public Func<string, NetRouting?>? ForNet { get; init; }
 
+    /// <summary>Nets to run side by side, each group along a path of its own if one is given. Where <see cref="Bands"/> is false only their layers count.</summary>
+    public IReadOnlyList<RoutingBus> Buses { get; init; } = [];
+
     /// <summary>Areas nets are to stay out of, or go through only where the way round is much longer.</summary>
     public IReadOnlyList<RoutingArea> Areas { get; init; } = [];
 
@@ -97,6 +100,23 @@ public sealed record NetRouting
 
     /// <summary>When it is routed: lower goes first.</summary>
     public int Order { get; init; }
+}
+
+/// <summary>
+/// Nets that belong together. Each is led beside the others and along the path, unless the way round is much longer or there is
+/// no room. Differential pairs among them, and nets with a dearer <see cref="RoutingArea"/> on their way, keep to its layers only.
+/// </summary>
+/// <param name="Nets">The nets, in the order to route them.</param>
+public sealed record RoutingBus(IReadOnlyList<string> Nets)
+{
+    /// <summary>Where it is to run: the middle of it, from near one end to near the other; empty to leave that to the router.</summary>
+    public IReadOnlyList<CoordPoint> Path { get; init; } = [];
+
+    /// <summary>How wide a strip along the path it is to keep to; null for a third more than it needs on one layer.</summary>
+    public Coord? Corridor { get; init; }
+
+    /// <summary>The layers to route it on, by id, in place of <see cref="RoutingOptions.Layers"/>; null for those.</summary>
+    public IReadOnlyCollection<int>? Layers { get; init; }
 }
 
 /// <summary>An area that is dearer to route in.</summary>

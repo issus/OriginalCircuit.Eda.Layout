@@ -8,6 +8,7 @@ internal sealed class Obstacle
 {
     public CopperShape? Shape { get; init; }      // null for the edge and keepouts
     public bool IsEdge { get; init; }
+    public IReadOnlySet<string>? For { get; init; }     // the only nets it is there for; null for all
 }
 
 // One layer as a map of where tracks can pass. The corners of everything in the way are joined to triangles; a track is no more
