@@ -22,6 +22,7 @@ result.Apply(board);   // nothing is on the board until now
 - What is already on the board stays as it is, unless `MayMove` lets a track or via make way. New tracks compete for space:
   they may cross at first, and each pass makes that dearer and routes again what is in conflict.
 - Differential pairs run side by side at their rule's gap and width, change layers together, and part only for the legs to their
+  pads. One that would run apart for longer than its rule allows is tried again from nearer its
   pads. `RoutingResult.Pairs` gives each pair's lengths and how much of it is coupled. A pair with no room for that, or with its
   pads next to each other, is routed as two nets.
 - Every step a track takes is measured against the true shapes, so fine-pitch pads need not lie on the grid.

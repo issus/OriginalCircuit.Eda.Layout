@@ -103,4 +103,24 @@ public sealed class PairTests
 
         Assert.All(result.Pairs, p => Assert.True(p.CoupledLength.ToMm() > 8, $"{p}"));
     }
+
+    [Fact]
+    public void A_pair_over_its_uncoupled_length_starts_nearer_its_pads()
+    {
+        // Obstacles beside the pads make it cheaper to come together further on, until the rule says how far apart they may run.
+        Coord Uncoupled(double most)
+        {
+            var board = Board();
+            var at = board.Rules.FindIndex(r => r.Name == "Pairs");
+            board.Rules[at] = board.Rules[at] with { Constraint = (PcbRuleConstraint.PairGap)board.Rules[at].Constraint with { MaxUncoupledLength = Mm(most) } };
+            foreach (var x in new[] { 6.5, 33.5 }) board.AddPad($"X{x}", x, 10, 2, 0.4);
+            var result = RouteAndCheck(board);
+            Assert.True(result.IsComplete);
+            return Assert.Single(result.Pairs).UncoupledLength;
+        }
+
+        var (loose, tight) = (Uncoupled(100), Uncoupled(0.5));
+
+        Assert.True(tight < loose, $"{tight} is not under {loose}");
+    }
 }

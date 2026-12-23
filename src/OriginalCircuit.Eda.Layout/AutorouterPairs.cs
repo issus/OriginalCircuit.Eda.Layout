@@ -13,6 +13,7 @@ public sealed partial class Autorouter
     private const float GatherCost = 3;                              // what a millimetre of that costs, against one of track
 
     private bool _partnerStays;
+    private float _gather = 1;   // how many times as dear that is just now
 
     private sealed class PairPlan
     {
@@ -101,14 +102,56 @@ public sealed partial class Autorouter
 
     private void JoinPair(PairPlan pair, float congestion)
     {
+        var before = pair.P.Routes.Concat(pair.N.Routes).ToHashSet();
+        List<Wiring> Added() => pair.P.Routes.Concat(pair.N.Routes).Where(r => !before.Contains(r)).ToList();
+        SideBySide(pair, congestion);
+        var first = Added();
+        // Two that part for longer than they may are tried again with their ends nearer the pads.
+        if (pair.MaxUncoupled is not { } most || Report(pair).UncoupledLength is var apart && apart <= most || !first.Any(r => r.Ends is not null)) return;
+        var (open, failures, failures2) = (Pieces(), pair.P.Failures.ToList(), pair.N.Failures.ToList());
+        TakeBack(first);
+        _gather = 4;
+        SideBySide(pair, congestion);
+        _gather = 1;
+        if (Report(pair).UncoupledLength < apart && Pieces() <= open) return;
+        TakeBack(Added());
+        foreach (var r in first) Add(r);
+        FindIslands(pair.P);
+        Restore(pair.P, failures);
+        Restore(pair.N, failures2);
+
+        int Pieces() => Open(pair.P).Count + Open(pair.N).Count;
+        void TakeBack(List<Wiring> routes)
+        {
+            foreach (var r in routes) Remove(r);
+            FindIslands(pair.P);
+            Restore(pair.P, []);
+            Restore(pair.N, []);
+        }
+        static void Restore(NetPlan net, List<KeyValuePair<object, RoutingFailure>> failures)
+        {
+            net.Failures.Clear();
+            foreach (var (pad, failure) in failures) net.Failures[pad] = failure;
+        }
+    }
+
+    private void SideBySide(PairPlan pair, float congestion)
+    {
         static List<CopperShape>? IslandOf(NetPlan net, CopperShape pad) => net.Islands.FirstOrDefault(i => i.Any(s => ReferenceEquals(s.Source, pad.Source)));
         var ways = pair.Ports.SelectMany((a, i) => pair.Ports.Skip(i + 1).Select(b => (A: a, B: b, Distance: Distance(a.Middle, b.Middle))))
             .Where(w => w.Distance > Math.Max(2 * LayoutBoard.Millimetre, Distance(w.A.Across, default) + Distance(w.B.Across, default))).OrderBy(w => w.Distance).ToList();
         foreach (var (a, b, _) in ways)
         {
             if (ReferenceEquals(IslandOf(pair.P, a.P), IslandOf(pair.P, b.P)) || ReferenceEquals(IslandOf(pair.N, a.N), IslandOf(pair.N, b.N))) continue;
-            if (FindTrunk(pair, a, b, congestion) is not { } trunk) continue;
-            if (!Attach(pair, trunk, a, b, true)) Attach(pair, trunk, a, b, false);
+            // Where the pads cannot be led to the ends found, ends further off, or nearer, may do.
+            var asked = _gather;
+            foreach (var times in new[] { 1f, 0.2f, 4f })
+            {
+                _gather = asked * times;
+                if (FindTrunk(pair, a, b, congestion) is not { } trunk) break;
+                if (Attach(pair, trunk, a, b, true) || Attach(pair, trunk, a, b, false)) break;
+            }
+            _gather = asked;
         }
         Join(pair.P, congestion);
         Join(pair.N, congestion);
@@ -154,7 +197,7 @@ public sealed partial class Autorouter
                     var cells = new Dictionary<int, float>();
                     foreach (var (cell, distance) in _search.CellsWithin(port.Middle, Math.Max(GatherReach, Distance(port.Across, default) * 1.5)))
                         for (var slot = 0; slot < whole.Layers.Length; slot++)
-                            cells[_search.NodeOf(slot, cell)] = GatherCost * (float)(distance / LayoutBoard.Millimetre) + (port.Layers.Contains(whole.Layers[slot]) ? 0 : 2 * (float)_options.ViaCost.ToMm());
+                            cells[_search.NodeOf(slot, cell)] = GatherCost * _gather * (float)(distance / LayoutBoard.Millimetre) + (port.Layers.Contains(whole.Layers[slot]) ? 0 : 2 * (float)_options.ViaCost.ToMm());
                     return cells;
                 }
                 var (starts, goals) = (Gather(a), Gather(b));
