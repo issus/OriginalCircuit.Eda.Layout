@@ -16,7 +16,7 @@ public sealed partial class Autorouter
         public required List<object> Joins { get; init; }    // pieces of the net, by their lists, or other routes, by their vias
         public Wiring? Rigid { get; set; }                   // what it is on the board, as long as nothing presses on it
         public Wiring? Was { get; set; }                     // the same once something does
-        public HashSet<Sketch.Vertex> Knots { get; } = [];   // where tracks of it meet, or end at nothing
+        public HashSet<(int Layer, Sketch.Vertex Vertex)> Knots { get; } = [];   // where tracks of it meet, or end at nothing
         public Dictionary<Sketch.Band, List<Pt>> Shape { get; } = new(ReferenceEqualityComparer.Instance);
         public List<Sketch.Band> Legs { get; } = [];
         public List<(long X, long Y, List<(int Map, Sketch.Vertex Vertex, Obstacle Via)> Points)> Vias { get; } = [];
@@ -34,6 +34,7 @@ public sealed partial class Autorouter
         public List<BandRoute> Routes { get; } = [];
         public Dictionary<(long, long), double> Sites { get; } = new();    // what a via costs there; infinity where none can be
         public int Lost;                                     // how often it had to make way
+        public int Unjoined { get; set; }                                             // how often a track could not be led through a joint on it
         public int Tries;
         public bool GivenUp;
     }
@@ -127,7 +128,77 @@ public sealed partial class Autorouter
                 Give(route);
                 JoinPieces(net, mayDisturb: false);
             }
+        foreach (var net in nets)
+            foreach (var route in net.Routes.Where(r => r.Rigid is null).ToList())
+                foreach (var (layer, knot) in route.Knots.ToList())
+                    if (net.Routes.Contains(route) && !MoveKnot(route, layer, knot)) { Give(route); JoinPieces(net, mayDisturb: false); }
         _pressure = pressure;
+    }
+
+    // Puts the place where three tracks meet to where they are shortest together; false when they could not be laid again at all.
+    private bool MoveKnot(BandRoute route, int layer, Sketch.Vertex knot)
+    {
+        var (net, map) = (route.Net, _maps[layer]);
+        List<Sketch.Band> Met(Sketch.Vertex at) => net.Routes.SelectMany(r => r.Legs).Where(l => l.Look.Layer == layer && (ReferenceEquals(l.First.Vertex, at) || ReferenceEquals(l.Last.Vertex, at))).ToList();
+        var legs = Met(knot);
+        if (legs.Count != 3 || !knot.Owners.All(o => ReferenceEquals(o.Shape?.Source, route)) || legs.Any(l => ((BandRoute)l.Owner).Rigid is not null)) return true;
+        var courses = legs.Select(Course).ToList();
+        var next = legs.Zip(courses, (l, c) => ReferenceEquals(l.First.Vertex, knot) ? c[1] : c[^2]).ToArray();
+        var before = courses.Sum(Long);
+        // The best place is where straight or diagonal lines through two of the three cross.
+        Pt[] ways = [new(1, 0), new(0, 1), new(1, 1), new(1, -1)];
+        var best = (At: knot.At, Sum: next.Sum(p => Steps(p, knot.At)));
+        for (var i = 0; i < 3; i++)
+            for (var j = 0; j < i; j++)
+                foreach (var u in ways)
+                    foreach (var v in ways)
+                    {
+                        var cross = u.X * v.Y - u.Y * v.X;
+                        if (cross == 0) continue;
+                        var d = next[j] - next[i];
+                        var at = next[i] + u * ((d.X * v.Y - d.Y * v.X) / cross);
+                        at = new Pt(Math.Round(at.X), Math.Round(at.Y));
+                        var sum = next.Sum(p => Steps(p, at));
+                        if (sum < best.Sum - 1 && Free(net.Plan, layer, at, at, legs.Max(l => l.Width))) best = (at, sum);
+                    }
+        var width = legs.Max(l => l.Width);
+        if (best.Sum > next.Sum(p => Steps(p, knot.At)) - width) return true;
+        // Not on another point of the map, nor at the ends themselves.
+        if (next.Any(p => Distance(p, best.At) < 2 * width)) return true;
+        var ends = legs.Select(l => (Route: (BandRoute)l.Owner, l.Look, l.Width, End: ReferenceEquals(l.First.Vertex, knot) ? l.Last.Vertex! : l.First.Vertex!)).ToList();
+        if (!Put(knot, best.At, out var moved)) return moved is not null && Put(moved, knot.At, out _);
+        return Met(moved!).Select(Course).Sum(Long) < before || Put(moved!, knot.At, out _);
+
+        bool Put(Sketch.Vertex from, Pt to, out Sketch.Vertex? at)
+        {
+            foreach (var leg in Met(from)) { map.Remove(leg); ((BandRoute)leg.Owner).Legs.Remove(leg); }
+            from.Owners.Clear();
+            map.Remove(from);
+            if (!from.Gone) map.Touch(from);
+            route.Knots.Remove((layer, from));
+            at = Knot(route, layer, to, width);
+            if (at is null) return false;
+            foreach (var e in ends) if (!Lead(e.Route, e.Look, e.Width, e.End, at)) return false;
+            return true;
+        }
+        static double Long(List<Pt> path) => path.Zip(path.Skip(1)).Sum(s => Steps(s.First, s.Second));
+        static double Steps(Pt a, Pt b)
+        {
+            double dx = Math.Abs(a.X - b.X), dy = Math.Abs(a.Y - b.Y);
+            return Math.Max(dx, dy) + (Math.Sqrt(2) - 1) * Math.Min(dx, dy);
+        }
+    }
+
+    // A point for tracks of a route to meet at; null where something else is.
+    private Sketch.Vertex? Knot(BandRoute route, int layer, Pt at, double width)
+    {
+        var map = _maps[layer];
+        var knot = map.Insert((long)at.X, (long)at.Y);
+        if (knot.Owners.Any(o => o.Shape is not { } s || !Same(s.Net, route.Net.Plan.Net))) return null;
+        knot.Owners.Add(new Obstacle { Shape = new CopperShape { Source = route, Kind = PcbScopeTest.Track, Layer = layer, Net = route.Net.Plan.Net, Lines = [(knot.At, knot.At)], Radius = width / 2 }.Measure() });
+        map.Touch(knot);
+        route.Knots.Add((layer, knot));
+        return knot;
     }
 
     // ----- The maps -----
@@ -265,7 +336,7 @@ public sealed partial class Autorouter
                     var of = new Obstacle { Shape = dot };
                     v.Owners.Add(of);
                     map.Touch(v);
-                    route.Knots.Add(v);
+                    route.Knots.Add((strand.Layer, v));
                     foreach (var q in net.Pieces.Zip(net.Islands).Where(q => q.Second.Any(s => Touch(s, dot))).Select(q => q.First)) route.Joins.Add(q);
                 }
             }
@@ -419,11 +490,12 @@ public sealed partial class Autorouter
 
     // ----- Looking for a way -----
 
-    private readonly record struct Hop(int Before, int Slot, int Half, int Gap, Pt At, double Cost, Sketch.Vertex? Point, bool IsVia);
+    private readonly record struct Hop(int Before, int Slot, int Half, int Gap, Pt At, double Cost, Sketch.Vertex? Point, bool IsVia, Sketch.Band? Onto = null);
 
     // The way from any of some points to any of others: the hops, last first. Bands of others may be crossed when a price is put on
     // it; those crossed are to be taken up.
-    private (List<Hop> Hops, Sketch.Vertex Start, HashSet<BandRoute> InTheWay)? Seek(BandNet net, IEnumerable<(int Slot, Sketch.Vertex Vertex)> from, HashSet<(int Slot, Sketch.Vertex Vertex)> goals, bool clean, bool vias)
+    private (List<Hop> Hops, Sketch.Vertex Start, HashSet<BandRoute> InTheWay)? Seek(BandNet net, IEnumerable<(int Slot, Sketch.Vertex Vertex)> from, HashSet<(int Slot, Sketch.Vertex Vertex)> goals, bool clean, bool vias,
+        Dictionary<Sketch.Band, List<Pt>>? onto = null)
     {
         const double mm = LayoutBoard.Millimetre;
         var plan = net.Plan;
@@ -432,15 +504,20 @@ public sealed partial class Autorouter
         var done = new HashSet<(Sketch.Face, int)>();
         var doneVias = new HashSet<(long, long)>();
         double gx0 = goals.Min(g => g.Vertex.At.X), gx1 = goals.Max(g => g.Vertex.At.X), gy0 = goals.Min(g => g.Vertex.At.Y), gy1 = goals.Max(g => g.Vertex.At.Y);
-        var few = goals.Count <= 4 ? goals.Select(g => g.Vertex.At).Distinct().ToArray() : null;
+        var few = goals.Count <= 4 ? goals.Select(g => g.Vertex.At).Distinct().Select(p => (A: p, B: p)).ToArray() : null;
+        if (onto is { Count: > 0 })
+        {
+            foreach (var p in onto.Values.SelectMany(p => p)) (gx0, gx1, gy0, gy1) = (Math.Min(gx0, p.X), Math.Max(gx1, p.X), Math.Min(gy0, p.Y), Math.Max(gy1, p.Y));
+            few = few is not null && onto.Values.Sum(p => p.Count) <= 24 ? [.. few, .. onto.Values.SelectMany(p => p.Zip(p.Skip(1)))] : null;
+        }
         float[] across = plan.Layers.Select(l => Leaning(l, 0)).ToArray(), along = plan.Layers.Select(l => Leaning(l, 1)).ToArray();
         double ToGo(Pt p)
         {
-            if (few is not null) return few.Min(g => Distance(g, p)) / mm;
+            if (few is not null) return few.Min(g => Distance(CopperShape.Closest(p, g.A, g.B), p)) / mm;
             double dx = Math.Max(0, Math.Max(gx0 - p.X, p.X - gx1)), dy = Math.Max(0, Math.Max(gy0 - p.Y, p.Y - gy1));
             return Math.Sqrt(dx * dx + dy * dy) / mm;
         }
-        Pt Aim(Pt p) => few is null ? new Pt(Math.Clamp(p.X, gx0, gx1), Math.Clamp(p.Y, gy0, gy1)) : few.MinBy(g => Distance(g, p));
+        Pt Aim(Pt p) => few is null ? new Pt(Math.Clamp(p.X, gx0, gx1), Math.Clamp(p.Y, gy0, gy1)) : few.Select(g => CopperShape.Closest(p, g.A, g.B)).MinBy(g => Distance(g, p));
         double Way(int slot, Pt a, Pt b)
         {
             double dx = Math.Abs(a.X - b.X) * across[slot], dy = Math.Abs(a.Y - b.Y) * along[slot];
@@ -450,7 +527,7 @@ public sealed partial class Autorouter
         {
             if (hop.Cost > 1e5) return;
             hops.Add(hop);
-            open.Enqueue(hops.Count - 1, hop.Cost + (hop.Half == -2 ? 0 : ToGo(hop.At)));
+            open.Enqueue(hops.Count - 1, hop.Cost + (hop.Half is -2 or -4 ? 0 : ToGo(hop.At)));
         }
 
         foreach (var (slot, v) in from)
@@ -469,7 +546,7 @@ public sealed partial class Autorouter
         {
             var hop = hops[at];
             if ((steps & 1023) == 0) _ct.ThrowIfCancellationRequested();
-            if (hop.Half == -2) return Trace(at);
+            if (hop.Half is -2 or -4) return Trace(at);
             var map = _maps[plan.Layers[hop.Slot]];
             if (hop.IsVia)
             {
@@ -527,6 +604,16 @@ public sealed partial class Autorouter
                 var least = face.CornerRegions[c].Min(r => price[r]);
                 if (!double.IsPositiveInfinity(least)) Push(new Hop(at, slot, -2, 0, v.At, hop.Cost + least + Way(slot, hop.At, v.At), v, false));
             }
+            // On to a track of the net that borders on where it can get to.
+            if (onto is { Count: > 0 })
+                for (var r = 1; r <= face.Pieces.Count; r++)
+                {
+                    if (!onto.TryGetValue(face.Pieces[r - 1].Band, out var path)) continue;
+                    var least = Math.Min(price[r], price[face.Pieces[r - 1].Parent]);
+                    if (double.IsPositiveInfinity(least) || Within(map, face, path, hop.At) is not { } place) continue;
+                    if (Math.Min(Distance(place, path[0]), Distance(place, path[^1])) < 2 * width) continue;
+                    Push(new Hop(at, slot, -4, face.Sides[0], place, hop.Cost + least + 0.1 + Way(slot, hop.At, place), null, false, face.Pieces[r - 1].Band));
+                }
             for (var s = 0; s < 3; s++)
             {
                 var h = face.Sides[s];
@@ -571,6 +658,29 @@ public sealed partial class Autorouter
             }
         }
 
+        // The place nearest to a point on the part of a path that is in a triangle.
+        static Pt? Within(Sketch map, Sketch.Face face, List<Pt> path, Pt to)
+        {
+            Pt? best = null;
+            for (var i = 0; i + 1 < path.Count; i++)
+            {
+                Pt a = path[i], b = path[i + 1];
+                double t0 = 0, t1 = 1;
+                foreach (var h in face.Sides)
+                {
+                    Pt p = map.Origin(h).At, d = map.Target(h).At - p;
+                    double u = d.X * (a.Y - p.Y) - d.Y * (a.X - p.X), v = d.X * (b.Y - p.Y) - d.Y * (b.X - p.X);
+                    if (u < 0 && v < 0) t1 = -1;
+                    else if (u < 0) t0 = Math.Max(t0, u / (u - v));
+                    else if (v < 0) t1 = Math.Min(t1, u / (u - v));
+                }
+                if (t0 > t1) continue;
+                var near = CopperShape.Closest(to, Pt.Lerp(a, b, t0), Pt.Lerp(a, b, t1));
+                if (best is not { } c || Distance(near, to) < Distance(c, to)) best = near;
+            }
+            return best;
+        }
+
         // Whether the corners and walls of the triangle leave room for a via: most places fail that already.
         bool Holds(Sketch map, Sketch.Face face, int slot, long x, long y)
         {
@@ -594,13 +704,14 @@ public sealed partial class Autorouter
                     var (to, by) = (way[i], way[i + 1]);
                     var map = _maps[plan.Layers[to.Slot]];
                     // The triangle between the two, and the region of each.
-                    var face = map.Look(to.Half >= 0 ? to.Half ^ 1 : by.Half >= 0 && by.Slot == to.Slot ? by.Half : by.IsVia ? map.Locate((long)by.At.X, (long)by.At.Y)
+                    var face = map.Look(to.Half == -4 ? to.Gap : to.Half >= 0 ? to.Half ^ 1 : by.Half >= 0 && by.Slot == to.Slot ? by.Half : by.IsVia ? map.Locate((long)by.At.X, (long)by.At.Y)
                         : map.Around(by.Point!).Where(map.IsFace).First(h => ReferenceEquals(map.Target(h), to.Point) || ReferenceEquals(map.Apex(h), to.Point)));
                     var ends = new List<int>[2];
                     for (var k = 0; k < 2; k++)
                     {
                         var hop = k == 0 ? to : by;
-                        if (hop.IsVia) ends[k] = [map.RegionAt(face, (long)hop.At.X, (long)hop.At.Y)];
+                        if (hop.Onto is { } onto) ends[k] = face.Pieces.SelectMany((p, i) => ReferenceEquals(p.Band, onto) ? new[] { i + 1, p.Parent } : []).ToList();
+                        else if (hop.IsVia) ends[k] = [map.RegionAt(face, (long)hop.At.X, (long)hop.At.Y)];
                         else if (hop.Half < 0) ends[k] = face.CornerRegions[Enumerable.Range(0, 3).First(c => ReferenceEquals(map.Origin(face.Sides[c]), hop.Point))];
                         else if (k == 0) ends[k] = [face.RegionAfter[face.First[Array.IndexOf(face.Sides, hop.Half ^ 1)] + map.CountOn(hop.Half >> 1) - hop.Gap]];
                         else ends[k] = [face.RegionAfter[face.First[Array.IndexOf(face.Sides, hop.Half)] + hop.Gap]];
@@ -697,8 +808,10 @@ public sealed partial class Autorouter
 
     // ----- Laying and taking up -----
 
-    // The points of a net, by what is joined to what.
-    private static List<List<(object Owner, int Slot, Sketch.Vertex Vertex)>> Groups(BandNet net)
+    // What is joined of a net: the points to go on from, and the routes.
+    private sealed record Group(List<(object Owner, int Slot, Sketch.Vertex Vertex)> Points, List<BandRoute> Routes);
+
+    private static List<Group> Groups(BandNet net)
     {
         var parent = new Dictionary<object, object>(ReferenceEqualityComparer.Instance);
         object Root(object o) => ReferenceEquals(parent[o], o) ? o : parent[o] = Root(parent[o]);
@@ -710,32 +823,44 @@ public sealed partial class Autorouter
         }
         return net.Pieces.SelectMany(p => p.Select(q => (Owner: (object)p, q.Slot, q.Vertex)))
             .Concat(net.Routes.SelectMany(r => r.Vias.SelectMany(v => v.Points).Select(q => (Owner: (object)r, Slot: Array.IndexOf(net.Plan.Layers, q.Map), q.Vertex)).Where(q => q.Slot >= 0)))
-            .GroupBy(q => Root(q.Owner), ReferenceEqualityComparer.Instance).Select(g => g.ToList()).ToList();
+            .Concat(net.Routes.SelectMany(r => r.Knots.Select(q => (Owner: (object)r, Slot: Array.IndexOf(net.Plan.Layers, q.Layer), q.Vertex)).Where(q => q.Slot >= 0)))
+            .GroupBy(q => Root(q.Owner), ReferenceEqualityComparer.Instance).Select(g => new Group(g.ToList(), net.Routes.Where(r => ReferenceEquals(Root(r), g.Key)).ToList())).ToList();
     }
 
     // Joins a net's pieces, and tells which nets lost something by it.
     private List<BandNet> JoinPieces(BandNet net, bool mayDisturb)
     {
         var lost = new List<BandNet>();
+        var paths = new Dictionary<Sketch.Band, List<Pt>>(ReferenceEqualityComparer.Instance);
         for (var tries = 0; tries < 4 * net.Pieces.Count + 4; tries++)
         {
             var groups = Groups(net);
             if (groups.Count < 2) return lost;
             if (net.Pieces.Any(p => p.Count == 0)) break;
-            var source = groups.MinBy(g => g.Count)!;
-            var goals = groups.Where(g => !ReferenceEquals(g, source)).SelectMany(g => g).ToList();
+            var least = groups.MinBy(g => g.Points.Count)!;
+            var source = least.Points;
+            var goals = groups.Where(g => !ReferenceEquals(g, least)).SelectMany(g => g.Points).ToList();
+            // It may join a track of the net anywhere along it, but for one that is on the board and stays as it is.
+            var onto = new Dictionary<Sketch.Band, List<Pt>>(ReferenceEqualityComparer.Instance);
+            if (net.Unjoined < 4)
+                foreach (var band in groups.Where(g => !ReferenceEquals(g, least)).SelectMany(g => g.Routes).Where(r => r.Rigid is null).SelectMany(r => r.Legs))
+                {
+                    if (!paths.TryGetValue(band, out var path)) paths[band] = path = Course(band);
+                    onto[band] = path;
+                }
             var targets = goals.Select(g => (g.Slot, g.Vertex)).ToHashSet();
-            if (Seek(net, source.Select(s => (s.Slot, s.Vertex)).Distinct(), targets, clean: !mayDisturb, vias: true) is not { } found) break;
+            if (Seek(net, source.Select(s => (s.Slot, s.Vertex)).Distinct(), targets, clean: !mayDisturb, vias: true, onto) is not { } found) break;
             object OwnerOf(List<(object Owner, int Slot, Sketch.Vertex Vertex)> of, Hop hop) => of.First(o => o.Slot == hop.Slot && ReferenceEquals(o.Vertex, hop.Point)).Owner;
             // What is in the way goes; what was joined to it by its vias too. Then the ends may be gone as well.
             var (first, last) = (found.Hops[^1], found.Hops[0]);
-            var route = new BandRoute { Net = net, Joins = [OwnerOf(source, first), OwnerOf(goals, last)] };
+            var route = new BandRoute { Net = net, Joins = [OwnerOf(source, first), last.Onto?.Owner ?? OwnerOf(goals, last)] };
             foreach (var r in found.InTheWay)
                 if (r.Net.Routes.Contains(r)) { Give(r); lost.Add(r.Net); }
             if (!Lay(route, found.Hops))
             {
                 Give(route);
-                foreach (var hop in found.Hops.Where(h => h.IsVia)) net.Sites[((long)hop.At.X, (long)hop.At.Y)] = double.PositiveInfinity;
+                if (last.Onto is not null) net.Unjoined++;
+                else foreach (var hop in found.Hops.Where(h => h.IsVia)) net.Sites[((long)hop.At.X, (long)hop.At.Y)] = double.PositiveInfinity;
                 if (++net.Tries > 40) break;
             }
         }
@@ -743,10 +868,51 @@ public sealed partial class Autorouter
         return lost;
     }
 
+    // Where a band runs as things are, by itself.
+    private List<Pt> Course(Sketch.Band band)
+    {
+        var map = _maps[band.Look.Layer];
+        return TautPath.Find(band.First.Vertex!.At, band.Last.Vertex!.At, Pegs(map, band, Gates(map, band), new(ReferenceEqualityComparer.Instance)));
+    }
+
+    // Puts a point into a band for another to join it at, and leads it through there; null when that fails, and its route is gone.
+    private Sketch.Vertex? Split(Sketch.Band band, Pt at)
+    {
+        var (route, map) = ((BandRoute)band.Owner, _maps[band.Look.Layer]);
+        var (a, b) = (band.First.Vertex!, band.Last.Vertex!);
+        map.Remove(band);
+        route.Legs.Remove(band);
+        if (Knot(route, band.Look.Layer, at, band.Width) is { } knot && Lead(route, band.Look, band.Width, a, knot) && Lead(route, band.Look, band.Width, knot, b)) return knot;
+        Give(route);
+        return null;
+    }
+
+    // Lays a leg of a route where there is nothing in the way.
+    private bool Lead(BandRoute route, CopperShape look, double width, Sketch.Vertex a, Sketch.Vertex b)
+    {
+        var slot = Array.IndexOf(route.Net.Plan.Layers, look.Layer);
+        if (Seek(route.Net, [(slot, a)], [(slot, b)], clean: true, vias: false) is not { } leg) return false;
+        var map = _maps[look.Layer];
+        var gaps = new List<(int, Sketch.Node?)>();
+        for (var i = leg.Hops.Count - 2; i > 0; i--)
+        {
+            var (h, gap) = (leg.Hops[i].Half, leg.Hops[i].Gap);
+            var after = (h & 1) == 0 ? gap : map.CountOn(h >> 1) - gap;
+            gaps.Add((h >> 1, after == 0 ? null : map.Crossing(h & ~1, after - 1)));
+        }
+        var band = new Sketch.Band { Look = look, Width = width, Owner = route };
+        route.Legs.Add(band);
+        // Going over one edge twice, the second crossing's place is told from the first's.
+        map.Lay(band, a, b, gaps);
+        return true;
+    }
+
     private bool Lay(BandRoute route, List<Hop> way)
     {
         var (net, plan) = (route.Net, route.Net.Plan);
         net.Routes.Add(route);
+        var end = way[0].Point;
+        if (way[0].Onto is { } onto && (end = Split(onto, way[0].At)) is null) return false;
         var stops = new List<(int Slot, Sketch.Vertex From, Sketch.Vertex To)>();
         var from = way[^1].Point!;
         for (var i = way.Count - 2; i >= 0; i--)
@@ -759,25 +925,13 @@ public sealed partial class Autorouter
                 // On from it on the layer of what comes next.
                 from = via[plan.Layers[way[i - 1].Slot]];
             }
-            else if (hop.Half == -2) stops.Add((hop.Slot, from, hop.Point!));
+            else if (hop.Half is -2 or -4) stops.Add((hop.Slot, from, end!));
         }
         foreach (var (slot, a, b) in stops)
         {
             if (ReferenceEquals(a, b)) continue;
             // The vias have changed the maps: look again, from one end of the leg to the other.
-            if (Seek(net, [(slot, a)], [(slot, b)], clean: true, vias: false) is not { } leg) return false;
-            var map = _maps[plan.Layers[slot]];
-            var gaps = new List<(int, Sketch.Node?)>();
-            for (var i = leg.Hops.Count - 2; i > 0; i--)
-            {
-                var (h, gap) = (leg.Hops[i].Half, leg.Hops[i].Gap);
-                var after = (h & 1) == 0 ? gap : map.CountOn(h >> 1) - gap;
-                gaps.Add((h >> 1, after == 0 ? null : map.Crossing(h & ~1, after - 1)));
-            }
-            var band = new Sketch.Band { Look = net.Looks[slot], Width = net.Widths[slot], Owner = route };
-            route.Legs.Add(band);
-            // Going over one edge twice, the second crossing's place is told from the first's.
-            map.Lay(band, a, b, gaps);
+            if (!Lead(route, net.Looks[slot], net.Widths[slot], a, b)) return false;
         }
         return true;
     }
@@ -817,10 +971,10 @@ public sealed partial class Autorouter
                 if (v.Owners.Count == 0) _maps[layer].Remove(v);
                 if (!v.Gone) _maps[layer].Touch(v);
             }
-        foreach (var v in route.Knots)
+        foreach (var (layer, v) in route.Knots)
         {
-            var map = _maps.Values.First(m => m.Has(v));
-            v.Owners.RemoveAll(o => o.Shape is { } s && ReferenceEquals(s.Source, route.Rigid ?? route.Was));
+            var map = _maps[layer];
+            v.Owners.RemoveAll(o => o.Shape is { } s && (ReferenceEquals(s.Source, route) || ReferenceEquals(s.Source, route.Rigid ?? route.Was)));
             if (v.Owners.Count == 0) map.Remove(v);
             if (!v.Gone) map.Touch(v);
         }

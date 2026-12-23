@@ -161,4 +161,27 @@ public sealed class BandTests
             Assert.Equal([], open.Except(result.Failures.Select(f => f.NetName)));
         }
     }
+
+    private static double Length(RoutingResult result) => result.Tracks.Sum(t => Math.Sqrt(Math.Pow((t.End.X - t.Start.X).ToMm(), 2) + Math.Pow((t.End.Y - t.Start.Y).ToMm(), 2)));
+
+    [Fact]
+    public void A_net_of_three_meets_on_the_way()
+    {
+        var board = new TestBoard(20, 20);
+        board.AddPad("T", 3, 5, 0.5, 0.5);
+        board.AddPad("T", 15, 5, 0.5, 0.5);
+        board.AddPad("T", 9, 15, 0.5, 0.5);
+        var result = RouteAndCheck(board, new RoutingOptions { Layers = [1] });
+        Assert.InRange(Length(result), 20.96, 20.98);      // two diagonals and a straight; from pad to pad it is 24.97
+    }
+
+    [Fact]
+    public void A_joint_is_taken_up_with_what_it_joins()
+    {
+        // Many nets of three and four in little room: joints come and go as they fight over it.
+        var board = new TestBoard(20, 20);
+        for (var n = 0; n < 9; n++)
+            for (var k = 0; k < 4; k++) board.AddPad($"N{n}", 2 + 4.0 * k + n % 3 * 1.3, 2 + (n * 5 + k * 7) % 16 + n / 3 * 0.4, 0.4, 0.4);
+        RouteAndCheck(board, new RoutingOptions());
+    }
 }
