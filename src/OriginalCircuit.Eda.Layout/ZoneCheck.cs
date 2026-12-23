@@ -64,7 +64,7 @@ public static class ZoneCheck
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     // In square millimetres, holes taken off.
-    private static double Size(CopperArea a)
+    internal static double Size(CopperArea a)
     {
         static double Ring(Pt[] r) => Math.Abs(r.Select((p, i) => p.X * r[(i + 1) % r.Length].Y - r[(i + 1) % r.Length].X * p.Y).Sum()) / 2;
         return (Ring(a.Outer) - a.Holes.Sum(Ring)) / (LayoutBoard.Millimetre * LayoutBoard.Millimetre);

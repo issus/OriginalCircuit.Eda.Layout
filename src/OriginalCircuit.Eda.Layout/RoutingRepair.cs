@@ -142,8 +142,10 @@ public static class RoutingRepair
     /// <param name="nets">The nets to look at; null for all.</param>
     /// <returns>The tracks, arcs and vias.</returns>
     public static IReadOnlyList<object> FindDeadEnds(IPcbDocument board, IReadOnlyCollection<string>? nets = null)
+        => FindDeadEnds(new LayoutBoard(board, new BoardRules(board)), nets);
+
+    internal static IReadOnlyList<object> FindDeadEnds(LayoutBoard layout, IReadOnlyCollection<string>? nets = null)
     {
-        var layout = new LayoutBoard(board, new BoardRules(board));
         return (nets ?? layout.ByNet.Select(n => n.Key).ToList())
             .SelectMany(n => Hanging(layout, n, s => s.Component is null && s.Zone is null && s.Source is IPcbTrack or IPcbArc or IPcbVia, new HashSet<object>(ReferenceEqualityComparer.Instance))).ToList();
     }

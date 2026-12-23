@@ -114,7 +114,11 @@ public enum LengthFindingKind
 /// <param name="Limit">What the rule asks, in the same unit.</param>
 /// <param name="IsDelay">Whether it is delay that was compared.</param>
 /// <param name="Message">The finding in words.</param>
-public sealed record LengthFinding(LengthFindingKind Kind, string Rule, IReadOnlyList<string> Subjects, double Actual, double Limit, bool IsDelay, string Message);
+public sealed record LengthFinding(LengthFindingKind Kind, string Rule, IReadOnlyList<string> Subjects, double Actual, double Limit, bool IsDelay, string Message)
+{
+    /// <summary>Where it is, for a gap; null for a length.</summary>
+    public CoordPoint? At { get; init; }
+}
 
 /// <summary>
 /// Measures a board's nets and differential pairs, and checks them against its length, matched length and pair rules. It
@@ -485,7 +489,7 @@ public sealed class BoardLengths
             var least = asked.ByLayer.Values.Select(g => g.Min).Append(asked.Gap.Min).Where(g => g > Coord.Zero).DefaultIfEmpty(Coord.Zero).Min().ToMm();
             if (p.LeastGap is { } gap && gap.ToMm() < least - 0.0005)
                 findings.Add(new LengthFinding(LengthFindingKind.PairGap, rule, [p.Pair], gap.ToMm(), least, false,
-                    $"The tracks of {p.Pair} are {gap.ToMm():0.###} mm apart at ({p.LeastGapAt.X.ToMm():0.###}, {p.LeastGapAt.Y.ToMm():0.###}), under {least:0.###} mm ({rule})"));
+                    $"The tracks of {p.Pair} are {gap.ToMm():0.###} mm apart at ({p.LeastGapAt.X.ToMm():0.###}, {p.LeastGapAt.Y.ToMm():0.###}), under {least:0.###} mm ({rule})") { At = p.LeastGapAt });
         }
         return findings;
 

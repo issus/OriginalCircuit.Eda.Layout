@@ -1,0 +1,260 @@
+using OriginalCircuit.Eda.Enums;
+using OriginalCircuit.Eda.Models.Pcb;
+using Xunit;
+using static OriginalCircuit.Eda.Layout.Tests.TestBoard;
+
+namespace OriginalCircuit.Eda.Layout.Tests;
+
+public class EditTests
+{
+    private static Part Chip(TestBoard b, string name, double x, double y, string net1, string net2, params string[] path)
+    {
+        var part = b.AddPart(name, x, y, path).WithCourtyard(-1.5, -1, 1.5, 1);
+        b.AddPad(part, net1, -0.8, 0, 0.8, 1).Designator = "1";
+        b.AddPad(part, net2, 0.8, 0, 0.8, 1).Designator = "2";
+        return part;
+    }
+
+    private static EditRun Run(TestBoard b, string edits, Action<IReadOnlyList<IPcbZone>>? pour = null) => BoardEdits.Parse(edits).Run(b, pour);
+
+    private static bool Near(OriginalCircuit.Eda.Primitives.CoordPoint p, double x, double y) => Math.Abs(p.X.ToMm() - x) < 0.0001 && Math.Abs(p.Y.ToMm() - y) < 0.0001;
+
+    // Two joined chips, 10 mm apart, with a via in the way of nothing.
+    private static TestBoard TwoChips()
+    {
+        var b = new TestBoard(40, 40);
+        Chip(b, "R1", 10, 10, "A", "B");
+        Chip(b, "R2", 20, 10, "B", "C");
+        b.CreateTrack(P(10.8, 10), P(19.2, 10), Mm(0.2), 1, "B");
+        return b;
+    }
+
+    [Theory]
+    [InlineData("{", "not JSON")]
+    [InlineData("""[{"part": "R1"}]""", "Edit 1 has no \"do\"")]
+    [InlineData("""[{"do": "fly"}]""", "there is no \"fly\"; there are move,")]
+    [InlineData("""[{"do": "move", "part": "R1", "too": [1, 2]}]""", "Edit 1 (move) has no field \"too\"; it has part, to?")]
+    [InlineData("""[{"do": "via", "net": "A"}]""", "Edit 1 (via) needs \"at\"")]
+    [InlineData("""{"edits": [], "por": false}""", "\"por\" is not understood")]
+    public void A_list_with_a_mistake_is_refused_before_anything_is_done(string json, string why) =>
+        Assert.Contains(why, Assert.Throws<EditException>(() => BoardEdits.Parse(json)).Message);
+
+    [Fact]
+    public void What_opens_a_net_is_worse_and_what_joins_it_again_better()
+    {
+        var b = TwoChips();
+        var run = Run(b, """[{"do": "delete", "nets": "B", "note": "to be laid again"}]""");
+        Assert.True(run.IsComplete);
+        Assert.Equal(Verdict.Worse, run.Change!.Verdict);
+        Assert.Equal((ProblemKind.Unrouted, "B"), Assert.Single(run.Change.New.Select(p => (p.Kind, p.Subject))));
+        var net = Assert.Single(run.Change.Nets);
+        Assert.Equal(("B", 0, 1), (net.After.Net, net.Added, net.Removed));
+
+        run = Run(b, """[{"do": "track", "points": ["R1.2", [15, 12], "R2.1"], "layer": "top"}]""");
+        Assert.Equal(Verdict.Better, run.Change!.Verdict);
+        Assert.Equal(2, b.TrackList.Count);
+        Assert.All(b.TrackList, t => Assert.Equal(("B", Mm(0.2)), (t.NetName, t.Width)));
+    }
+
+    [Fact]
+    public void An_edit_that_cannot_be_done_stops_the_list_and_says_why()
+    {
+        var run = Run(TwoChips(), """[{"do": "move", "part": "R1", "by": [0, 1]}, {"do": "move", "part": "R", "by": [0, 1]}, {"do": "deadEnds"}]""");
+        Assert.False(run.IsComplete);
+        Assert.Equal([true, false], run.Edits.Select(e => e.Done));
+        Assert.Contains("no part R; there is R1, R2", run.Edits[1].Message);
+    }
+
+    [Fact]
+    public void A_via_moves_with_the_ends_of_its_tracks()
+    {
+        var b = TwoChips();
+        b.CreateVia(P(20, 20), Mm(0.5), Mm(0.25), 1, 2, "B");
+        b.CreateTrack(P(19.2, 10), P(20.05, 20), Mm(0.2), 1, "B");    // a little beside its centre
+        b.CreateTrack(P(20, 20), P(25, 20), Mm(0.2), 2, "B");
+        var run = Run(b, """[{"do": "moveVia", "at": [20.1, 20], "by": [1, 0.5]}]""");
+        Assert.Empty(run.Edits[0].Notes);
+        Assert.Equal(P(21, 20.5), Assert.Single(b.ViaList).Location);
+        Assert.Equal(P(21, 20.5), b.TrackList[1].End);
+        Assert.Equal(P(21, 20.5), b.TrackList[2].Start);
+        Assert.Equal(P(25, 20), b.TrackList[2].End);
+        Assert.Contains(run.Change!.Gone, p => p.Kind == ProblemKind.OffCentre);
+    }
+
+    [Fact]
+    public void A_via_in_the_way_is_told_of_with_the_nearest_clear_place_and_goes_there_when_asked_to_fit()
+    {
+        var b = TwoChips();
+        b.CreateTrack(P(5, 30), P(35, 30), Mm(0.2), 1, "C");
+        var run = Run(b, """[{"do": "via", "at": [20, 30.3], "net": "B"}]""");
+        Assert.Contains("mm from track (C) on L1, not 0.15 (Clearance)", run.Edits[0].Notes[0]);
+        Assert.StartsWith("the nearest place that is clear is (20, 30.5", run.Edits[0].Notes[1]);
+        Assert.Equal(P(20, 30.3), Assert.Single(b.ViaList).Location);
+
+        run = Run(b, """[{"do": "delete", "at": [20, 30.3], "nets": "B", "kinds": "via"}, {"do": "via", "at": [20, 30.3], "net": "B", "fit": 0.5}]""");
+        Assert.True(run.IsComplete);
+        Assert.InRange(Assert.Single(b.ViaList).Location.Y.ToMm(), 30.499, 30.55);
+        Assert.Equal(0, run.Change!.After.Count(ProblemKind.Clearance));
+    }
+
+    [Fact]
+    public void A_part_that_hits_another_can_take_the_nearest_place_that_fits()
+    {
+        var b = TwoChips();
+        var run = Run(b, """[{"do": "move", "part": "R1", "to": [20, 11.5]}]""");
+        Assert.Contains(run.Edits[0].Notes, n => n.Contains("The courtyards of R1 and R2 overlap by 0.5 mm"));
+        Assert.Contains(run.Edits[0].Notes, n => n.StartsWith("the nearest place where it hits nothing is (20, 12", StringComparison.Ordinal));
+        run = Run(b, """[{"do": "move", "part": "R1", "to": [20, 11.5], "fit": 2}]""");
+        Assert.Empty(run.Edits[0].Notes);
+        Assert.InRange(b.PartList[0].Location.Y.ToMm(), 11.999, 12.1);
+        Assert.Empty(new BoardPlacement(b).Check());
+    }
+
+    [Fact]
+    public void Taking_up_needs_a_net_an_area_or_a_place_and_an_area_takes_what_is_wholly_in_it()
+    {
+        var b = TwoChips();
+        b.CreateTrack(P(5, 30), P(8, 30), Mm(0.2), 1, "C");
+        b.CreateTrack(P(5, 30), P(35, 30), Mm(0.2), 2, "C");
+        Assert.Contains("needs", Run(b, """[{"do": "delete", "kinds": "track"}]""").Edits[0].Message);
+        Run(b, """[{"do": "delete", "area": [4, 29, 9, 31]}]""");
+        Assert.Equal(2, b.TrackList.Count);
+        Run(b, """[{"do": "delete", "area": [4, 29, 9, 31], "touching": true}]""");
+        Assert.Equal("B", Assert.Single(b.TrackList).NetName);
+    }
+
+    [Fact]
+    public void Only_the_zones_round_what_has_changed_are_poured_and_only_once()
+    {
+        var b = TwoChips();
+        var near = b.AddZone("C", 1, Box(5, 5, 25, 15));
+        var under = b.AddZone("C", 2, Box(5, 5, 25, 15));
+        var far = b.AddZone("C", 1, Box(5, 25, 25, 35));
+        var poured = new List<IPcbZone>();
+        var run = Run(b, """[{"do": "delete", "nets": "B"}, {"do": "track", "points": ["R1.2", "R2.1"], "layer": 1}, {"do": "pour"}]""", poured.AddRange);
+        Assert.Equal([near], poured);
+        Assert.Equal(3, run.Edits.Count);
+
+        poured.Clear();
+        Run(b, """[{"do": "via", "at": [15, 8], "net": "B"}]""", poured.AddRange);      // on both layers
+        Assert.Equal([near, under], poured);
+        poured.Clear();
+        Run(b, """{"edits": [{"do": "via", "at": [15, 30], "net": "B"}], "pour": false}""", poured.AddRange);
+        Assert.Empty(poured);
+        Assert.Contains(far, b.Zones);
+    }
+
+    [Fact]
+    public void A_zone_given_another_edge_keeps_its_name_and_order()
+    {
+        var b = TwoChips();
+        b.CreateZone(Box(5, 25, 25, 35).Select(p => PcbOutlineEdge.Line(P(p.Item1, p.Item2))).ToList(), 1, "C", "C_POUR", 7);
+        var run = Run(b, """[{"do": "changeZone", "name": "C_POUR", "outline": [5, 25, 15, 35]}]""");
+        Assert.True(run.IsComplete);
+        var zone = Assert.Single(b.Zones);
+        Assert.Equal(("C_POUR", "C", 7), (zone.Name, zone.NetName, zone.PourOrder));
+        Assert.Equal(15, zone.Outline.Max(e => e.Start.X.ToMm()), 3);
+        Run(b, """[{"do": "deleteZone", "name": "C_POUR"}]""");
+        Assert.Empty(b.Zones);
+    }
+
+    [Fact]
+    public void Rules_and_pad_nets_can_be_changed_and_the_change_is_told()
+    {
+        var b = TwoChips();
+        var run = Run(b, """[{"do": "rule", "name": "Width", "width": [0.3, 0.3, 1]}, {"do": "addRule", "name": "Wide", "nets": "B", "clearance": 0.4}, {"do": "padNet", "pad": "R1.1", "net": "C"}]""");
+        Assert.True(run.IsComplete);
+        Assert.Equal(["Wide", "Width"], run.Change!.Rules.Select(r => r.Rule).Order());
+        Assert.Contains(run.Change.New, p => p.Kind == ProblemKind.Width && p.Message.Contains("under 0.3"));
+        Assert.Equal("C", b.PartList[0].Pads[0].NetName);
+        Assert.Contains("none of the fields", Run(b, """[{"do": "rule", "name": "Width", "clearance": 0.3}]""").Edits[0].Message);
+    }
+
+    [Fact]
+    public void Routing_joins_what_is_open()
+    {
+        var b = TwoChips();
+        b.TrackList.Clear();
+        var run = Run(b, """[{"do": "route", "nets": "B"}]""");
+        Assert.Contains("all is joined", run.Edits[0].Message);
+        Assert.Equal(Verdict.Better, run.Change!.Verdict);
+    }
+
+    // Two channels of one sheet: R and C each, the second as yet unrouted and with its C elsewhere.
+    private static TestBoard Channels()
+    {
+        var b = new TestBoard(60, 40);
+        Chip(b, "R1_A", 10, 10, "IN_A", "MID_A", "ROOMA", "IDR");
+        Chip(b, "C1_A", 15, 10, "MID_A", "GND", "ROOMA", "IDC");
+        Chip(b, "R1_B", 30, 10, "IN_B", "MID_B", "ROOMB", "IDR");
+        Chip(b, "C1_B", 35, 14, "MID_B", "GND", "ROOMB", "IDC");
+        b.CreateTrack(P(10.8, 10), P(14.2, 10), Mm(0.2), 1, "MID_A");
+        b.CreateVia(P(15.8, 11.5), Mm(0.5), Mm(0.25), 1, 2, "GND");
+        b.CreateTrack(P(15.8, 10), P(15.8, 11.5), Mm(0.2), 1, "GND");
+        return b;
+    }
+
+    [Fact]
+    public void The_channels_of_a_board_are_found_and_named()
+    {
+        var set = Assert.Single(BoardChannels.Find(Channels()));
+        Assert.Equal(["A", "B"], set.Channels.Select(c => c.Name));
+        Assert.All(set.Channels, c => Assert.Equal(2, c.Parts.Count));
+        Assert.Equal("B", BoardChannels.Named([set], "C1_B")!.Value.Channel.Name);
+    }
+
+    [Fact]
+    public void A_channel_is_laid_out_like_another_with_its_own_nets_and_shared_ones_kept()
+    {
+        var b = Channels();
+        var run = Run(b, """[{"do": "copyChannel", "from": "A", "to": "B", "anchor": "R1_A"}]""");
+        Assert.True(run.IsComplete, run.ToText());
+        Assert.True(Near(b.PartList[3].Location, 35, 10));
+        Assert.Contains(b.TrackList, t => t.NetName == "MID_B" && Near(t.Start, 30.8, 10) && Near(t.End, 34.2, 10));
+        Assert.Contains(b.ViaList, v => v.NetName == "GND" && Near(v.Location, 35.8, 11.5));
+        Assert.Equal(["C1_B"], run.Change!.Parts.Select(p => p.Part));
+        Assert.Contains(run.Change.Gone, p => p.Subject == "MID_B");
+
+        // Once is enough: the second time there is nothing left to do.
+        run = Run(b, """[{"do": "copyChannel", "from": "A"}]""");
+        Assert.Contains("B: alike already", run.Edits[0].Notes);
+        Assert.Empty(run.Change!.Nets);
+    }
+
+    [Fact]
+    public void What_a_copied_channel_would_hit_is_told_where_it_is()
+    {
+        var b = Channels();
+        b.CreateTrack(P(32, 5), P(32, 20), Mm(0.2), 1, "IN_A");
+        var run = Run(b, """[{"do": "copyChannel", "from": "A", "to": "B", "anchor": "R1_A"}]""");
+        Assert.Contains(run.Edits[0].Notes, n => n.StartsWith("B: ", StringComparison.Ordinal) && n.Contains("(MID_B)") && n.Contains("track (IN_A)") && n.Contains("at (32"));
+        Assert.Equal(Verdict.Mixed, run.Change!.Verdict);
+    }
+
+    [Fact]
+    public void Several_problems_alike_are_counted_and_not_taken_for_one()
+    {
+        var b = TwoChips();
+        b.CreateTrack(P(5, 30), P(8, 30), Mm(0.1), 1, "C");
+        var before = BoardReport.Of(b);
+        b.CreateTrack(P(5, 33), P(8, 33), Mm(0.1), 1, "C");
+        var change = BoardComparison.Between(before, BoardReport.Of(b));
+        var width = Assert.Single(change.New, p => p.Kind == ProblemKind.Width);
+        Assert.Equal(33, width.At!.Value.Y.ToMm(), 3);
+        Assert.Equal((1, 2), (change.Before.Count(ProblemKind.Width), change.After.Count(ProblemKind.Width)));
+    }
+
+    [Fact]
+    public void Drills_and_rings_are_held_to_their_rules()
+    {
+        var b = new TestBoard(40, 40);
+        b.CreateVia(P(10, 10), Mm(0.4), Mm(0.25), 1, 2, "A");      // copper under 0.5
+        b.CreateVia(P(20, 10), Mm(0.6), Mm(0.25), 1, 2, "A");
+        b.CreateVia(P(30, 10), Mm(0.6), Mm(0.25), 1, 2, "A");
+        b.CreateVia(P(30.3, 10), Mm(0.6), Mm(0.25), 1, 2, "A");    // 0.05 between the holes
+        b.CreateTrack(P(39.8, 5), P(39.8, 20), Mm(0.2), 1, "A");   // 0.1 from the edge
+        b.Rules.Add(new PcbDesignRule("Holes", new PcbRuleConstraint.HoleToHole(Mm(0.2)), new PcbRuleScope.All()));
+        var found = RuleCheck.Run(b).Select(f => f.Kind).Order().ToList();
+        Assert.Equal(new[] { RuleFindingKind.ViaSize, RuleFindingKind.HoleToHole, RuleFindingKind.EdgeClearance }.Order(), found);
+    }
+}
