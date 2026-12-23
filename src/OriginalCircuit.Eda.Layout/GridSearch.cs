@@ -20,10 +20,11 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
 
     internal static (int X, int Y) StepOf(int direction) => (Dx[direction], Dy[direction]);
 
-    private byte[] _hard = [], _soft = [], _goal = [], _via = [], _done = [], _from = [];
+    private byte[] _hard = [], _soft = [], _tight = [], _goal = [], _via = [], _done = [], _from = [];
     private float[] _g = [];
     private readonly PriorityQueue<int, float> _open = new();
     private float[][] _history = [];
+    private float[] _narrow = [];       // how much dearer a step is where only a narrower track than wanted has room, for each layer; empty when all is wide enough
     private float[]?[] _tolls = [];     // how much dearer than usual a place is, for each layer; null where nowhere is
     private int _cells;
 
@@ -35,8 +36,9 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
     public int Explored { get; private set; }
     public bool LeftWindow { get; private set; }   // whether the last search wanted to go on past the window's edge
 
-    public void Begin(int x0, int y0, int x1, int y1, int[] layers, float[][] history, float[]?[] tolls)
+    public void Begin(int x0, int y0, int x1, int y1, int[] layers, float[][] history, float[]?[] tolls, float[]? narrow = null)
     {
+        _narrow = narrow ?? [];
         (X0, Y0) = (Math.Clamp(x0, 0, gridWidth - 1), Math.Clamp(y0, 0, gridHeight - 1));
         (Width, Height) = (Math.Clamp(x1, 0, gridWidth - 1) - X0 + 1, Math.Clamp(y1, 0, gridHeight - 1) - Y0 + 1);
         Layers = layers;
@@ -47,6 +49,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         Clear(ref _hard, nodes);
         Clear(ref _soft, nodes);
         Clear(ref _goal, nodes);
+        if (_narrow.Length > 0) Clear(ref _tight, nodes);
         Clear(ref _via, _cells);
         static void Clear(ref byte[] a, int n)
         {
@@ -77,9 +80,15 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
     }
 
     // Closes the steps that come nearer a line than a distance.
-    public void BlockLine(bool soft, int slot, Pt a, Pt b, double distance)
+    public void BlockLine(bool soft, int slot, Pt a, Pt b, double distance) => BlockLine(soft ? _soft : _hard, slot, a, b, distance);
+
+    // Marks the steps that come nearer a line than a distance as places for a narrower track only.
+    public void NarrowLine(int slot, Pt a, Pt b, double distance) => BlockLine(_tight, slot, a, b, distance);
+
+    public void NarrowArea(int slot, CopperArea area, double distance) => BlockArea(_tight, slot, area, distance);
+
+    private void BlockLine(byte[] map, int slot, Pt a, Pt b, double distance)
     {
-        var map = soft ? _soft : _hard;
         var reach = distance + pitch * 1.4143;
         foreach (var (x, y, d) in Around(a, b, reach))
         {
@@ -96,11 +105,12 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         }
     }
 
-    public void BlockArea(bool soft, int slot, CopperArea area, double distance)
+    public void BlockArea(bool soft, int slot, CopperArea area, double distance) => BlockArea(soft ? _soft : _hard, slot, area, distance);
+
+    private void BlockArea(byte[] map, int slot, CopperArea area, double distance)
     {
-        var map = soft ? _soft : _hard;
         foreach (var cell in Inside(area)) BlockCell(map, slot, cell % Width, cell / Width);
-        foreach (var (a, b) in EdgesInWindow(area, distance + pitch * 1.5)) BlockLine(soft, slot, a, b, distance);
+        foreach (var (a, b) in EdgesInWindow(area, distance + pitch * 1.5)) BlockLine(map, slot, a, b, distance);
     }
 
     public void BlockOutside(CopperArea area)
@@ -280,6 +290,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
             var before = steer is not null && from is >= 16 and < 255 ? _from[(from - 16) * _cells + cell] : from;
             var history = _history[slot];
             var toll = _tolls[slot];
+            var narrow = _narrow.Length > 0 ? _narrow[slot] : 0;
             for (var d = 0; d < 8; d++)
             {
                 int nx = x + Dx[d], ny = y + Dy[d];
@@ -309,6 +320,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
                 var past = history[place] + (toll is null ? 0 : toll[place]);
                 var cost = g + length * ((d & 1) != 0 ? 1.05f : (d & 3) == 0 ? across[slot] : along[slot]) * (1 + past) + bend;
                 if ((_soft[at] & bit) != 0) cost += congestion * length;
+                if (narrow > 0 && (_tight[at] & bit) != 0) cost += narrow * length;
                 if (cost >= _g[next]) continue;
                 _g[next] = cost;
                 _from[next] = (byte)d;

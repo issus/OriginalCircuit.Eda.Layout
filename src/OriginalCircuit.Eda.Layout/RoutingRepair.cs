@@ -184,6 +184,63 @@ public static class RoutingRepair
         return added;
     }
 
+    /// <summary>
+    /// Cuts tracks that run on past the last thing they join, to nothing, back to there. What joins nothing at all is left: see
+    /// <see cref="FindDeadEnds(IPcbDocument, IReadOnlyCollection{string}?)"/>.
+    /// </summary>
+    /// <param name="board">The board, with its zones poured.</param>
+    /// <param name="which">The tracks to look at; null for all.</param>
+    /// <returns>The tracks taken, and the shorter one in place of each.</returns>
+    public static IReadOnlyList<(IPcbTrack Old, IPcbTrack New)> CutBack(IPcbDocument board, Func<IPcbTrack, bool>? which = null)
+    {
+        ArgumentNullException.ThrowIfNull(board);
+        var layout = new LayoutBoard(board, new BoardRules(board));
+        var cuts = new List<(IPcbTrack, IPcbTrack)>();
+        foreach (var net in layout.ByNet)
+        {
+            var index = new ShapeIndex(LayoutBoard.Millimetre);
+            foreach (var s in net.Where(s => !s.IsBareHole)) index.Add(s);
+            foreach (var shape in net.Where(s => s is { Component: null, Zone: null, Source: IPcbTrack, Lines.Length: 1 }).ToList())
+            {
+                var track = (IPcbTrack)shape.Source;
+                if (which?.Invoke(track) == false) continue;
+                var (a, b) = shape.Lines[0];
+                var others = index.Near(shape, shape.Slack + 1).ToList().Where(o => !ReferenceEquals(o.Source, shape.Source)).ToList();
+                var (from, to) = (Last(b, a), Last(a, b));
+                // One that joins nothing, or in one place only, leads nowhere as a whole.
+                if (from is not { } start || to is not { } end || (start.ToCoordPoint(), end.ToCoordPoint()) is var at && (at.Item1 == at.Item2 || at == (track.Start, track.End))) continue;
+                var cut = board.CreateTrack(at.Item1, at.Item2, track.Width, track.Layer, track.NetName);
+                board.RemoveTrack(track);
+                cuts.Add((track, cut));
+
+                // The place nearest to an end of it where it joins something: the end itself if there is something there.
+                Pt? Last(Pt other, Pt tip)
+                {
+                    bool Joins(Pt p, CopperShape o)
+                    {
+                        var here = new CopperShape { Source = shape.Source, Kind = shape.Kind, Layer = shape.Layer, Lines = [(p, p)], Radius = shape.Radius }.Measure();
+                        return CopperShape.Gap(here, o, shape.Slack + o.Slack + 1).Gap <= shape.Slack + o.Slack + 1;
+                    }
+                    if (others.Any(o => Joins(tip, o))) return tip;
+                    // What it joins at its other end is no second joint, though the track may lie on that for a while.
+                    return others.Where(o => !Joins(other, o)).SelectMany(Places).Cast<Pt?>().MinBy(p => NetGraph.Length(p!.Value, tip));
+
+                    IEnumerable<Pt> Places(CopperShape o)
+                    {
+                        foreach (var (c, d) in o.Lines)
+                            foreach (var p in new[] { CopperShape.Closest(c, other, tip), CopperShape.Closest(d, other, tip), CopperShape.SegmentDistance(other, tip, c, d).A })
+                                if (Joins(p, o)) yield return p;
+                        if (o.Areas.Length == 0) yield break;
+                        var steps = Math.Max(1, (int)(NetGraph.Length(tip, other) / (0.05 * LayoutBoard.Millimetre)));
+                        for (var i = 1; i <= steps; i++)
+                            if (Pt.Lerp(tip, other, (double)i / steps) is var p && Joins(p, o)) { yield return p; break; }
+                    }
+                }
+            }
+        }
+        return cuts;
+    }
+
     /// <summary>Takes tracks, arcs and vias off a board.</summary>
     /// <param name="board">The board.</param>
     /// <param name="objects">The objects.</param>

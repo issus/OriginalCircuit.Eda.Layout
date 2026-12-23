@@ -228,6 +228,24 @@ public sealed class BandTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_track_thin_at_a_pad_goes_where_there_is_room_for_its_width_from_there_on(bool bands)
+    {
+        // A pin with others beside it, which only a thin track can leave; on the straight way from it another place with room for no more, and room round that.
+        var board = new TestBoard(40, 20, 1);
+        for (var i = -1; i <= 1; i++) board.AddPad(i == 0 ? "P" : $"PIN{i}", 5, 10 + i * 0.6, 1.5, 0.3);
+        board.AddPad("P", 35, 10, 1, 1);
+        board.AddPad("WALL", 20, 9.2, 1, 1);
+        board.AddPad("WALL2", 20, 10.8, 1, 1);
+        board.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.TrackWidth);
+        board.Rules.Add(new PcbDesignRule("Width", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.1), Mm(0.5), Mm(1))), new PcbRuleScope.All()));
+        var result = RouteAndCheck(board, new RoutingOptions { Bands = bands });
+        Assert.All(result.Tracks.Where(t => t.Width < Mm(0.49)), t => Assert.InRange(Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()), 5, 8));
+        Assert.InRange(Length(result), 30, 32.5);
+    }
+
+    [Theory]
     [InlineData(0, 0)]
     [InlineData(0.1, 0.3)]
     [InlineData(0.35, 0.15)]

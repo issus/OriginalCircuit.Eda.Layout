@@ -50,6 +50,22 @@ public class RepairTests
         Assert.Equal(0, BoardReport.Of(b).Count(ProblemKind.OffCentre));
     }
 
+    [Fact]
+    public void A_track_that_goes_on_past_its_last_joint_is_cut_back_to_it()
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 10); b.AddPad("A", 15, 5);
+        var past = Track(b, "A", 5, 10, 20, 10);
+        var joins = Track(b, "A", 15, 5, 15, 10.05);            // half way along, and a little over
+        var whole = Track(b, "A", 15, 5, 25, 5);                // joins in one place only
+        var (old, cut) = Assert.Single(RoutingRepair.CutBack(b));
+        Assert.Same(past, old);
+        Assert.Equal((P(5, 10), P(15, 10), past.Width, past.Layer, "A"), (cut.Start, cut.End, cut.Width, cut.Layer, cut.NetName));
+        Assert.Equal(new object[] { joins, whole, cut }.ToHashSet(), b.TrackList.ToHashSet<object>());
+        Assert.Equal([whole], RoutingRepair.FindDeadEnds(b));
+        Assert.Empty(RoutingRepair.CutBack(b));
+    }
+
     [Theory]
     [InlineData(true, 0)]
     [InlineData(false, 1)]

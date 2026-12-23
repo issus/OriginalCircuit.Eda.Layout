@@ -288,13 +288,13 @@ public sealed partial class Autorouter
 
         (Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) Keep() => (work.ToDictionary(n => n, n => n.Routes.ToList()), Left(), work.SelectMany(n => n.Routes).Sum(r => Cost(r).Whole));
 
-        // A band pulled tight goes straight, also through copper it was led round when no pad lies between the two ways. Such a route
-        // looks for its way once more by itself, and takes it if it is worth it.
+        // A band pulled tight goes straight, also through copper it was led round when no pad lies between the two ways, and past places
+        // with no room for the width it should have. Such a route looks for its way once more by itself, and takes it if it is worth it.
         void GoRound()
         {
             var late = Until(1.2);
             _keepAll = true;
-            foreach (var (route, _) in work.Where(n => n.Pair is null && n.Bus is null).SelectMany(n => n.Routes).Where(r => r is { Originals: null, IsTrunk: false }).Select(r => (Route: r, Cost(r).Tolls))
+            foreach (var (route, _) in work.Where(n => n.Pair is null && n.Bus is null).SelectMany(n => n.Routes).Where(r => r is { Originals: null, IsTrunk: false }).Select(r => (Route: r, Tolls: Cost(r).Tolls + 2 * Narrow(r)))
                          .Where(r => r.Tolls > WorthAnother * LayoutBoard.Millimetre).OrderByDescending(r => r.Tolls).ToList())
             {
                 if (late()) break;
@@ -306,7 +306,7 @@ public sealed partial class Autorouter
                 FindIslands(net);
                 Join(net, 0);
                 var fresh = net.Routes.Except(was).ToList();
-                if (Open(net).Count <= open && fresh.Sum(r => Cost(r).Whole) < Cost(route).Whole * 0.98) continue;
+                if (Open(net).Count <= open && fresh.Sum(r => Cost(r).Whole + Narrow(r)) < (Cost(route).Whole + Narrow(route)) * 0.98) continue;
                 foreach (var r in fresh) Remove(r);
                 Add(route);
                 net.Failures.Clear();
@@ -502,6 +502,9 @@ public sealed partial class Autorouter
             pour();
         }
         // What made way may have left ends that lead nowhere. One whose end hangs can join things half way all the same.
+        var cuts = RoutingRepair.CutBack(board, laid.Contains);
+        laid.ExceptWith(cuts.Select(c => c.Old));
+        laid.UnionWith(cuts.Select(c => c.New));
         var ends = RoutingRepair.FindDeadEnds(board).Where(laid.Contains).ToList();
         if (ends.Count > 0)
         {
@@ -512,11 +515,8 @@ public sealed partial class Autorouter
             var needed = ends.Select(NetOf).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Where(n => Pieces(without, n) > Pieces(with, n)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             ends.RemoveAll(o => NetOf(o) is { } net && needed.Contains(net));
         }
-        if (ends.Count > 0)
-        {
-            RoutingRepair.Take(board, ends);
-            pour();
-        }
+        RoutingRepair.Take(board, ends);
+        if (ends.Count + cuts.Count > 0) pour();
         return results;
 
         void Centre() => laid.UnionWith(RoutingRepair.EndAtCentres(board, laid.Contains));
@@ -550,6 +550,31 @@ public sealed partial class Autorouter
         }
         return (length + tolls + route.Vias.Count * ViaCost(route.Net.Net) * LayoutBoard.Millimetre, tolls);
     }
+
+    // How much dearer a millimetre is where a net's tracks have no room to be as wide as they should: by as much as it carries worse.
+    private static float NarrowCost(NetPlan net, int slot, double width) => FullWidth(net, slot) is var full && full > 1.4 * width ? (float)Math.Min(full / width - 1, MostNarrowCost) : 0;
+
+    private static double FullWidth(NetPlan net, int slot) => Math.Max(net.Wished?[slot] ?? 0, net.Widths[slot]);
+
+    private const double MostNarrowCost = 2;
+
+    // What a straight piece costs on top of its length for where it has no room to be as wide as it should.
+    private double Narrow(NetPlan net, int layer, double width, Pt a, Pt b)
+    {
+        if (net.Pair is not null || Array.IndexOf(net.Layers, layer) is not (var slot and >= 0) || NarrowCost(net, slot, width) is not (var cost and > 0)) return 0;
+        return cost * Tight(a, b);
+
+        double Tight(Pt from, Pt to)
+        {
+            if (Free(net, layer, from, to, FullWidth(net, slot), true)) return 0;
+            var length = Distance(from, to);
+            if (length < 4 * _pitch) return length;
+            var middle = (from + to) * 0.5;
+            return Tight(from, middle) + Tight(middle, to);
+        }
+    }
+
+    private double Narrow(Wiring route) => route.Runs.Sum(run => run.Points.Zip(run.Points.Skip(1)).Sum(s => Narrow(route.Net, run.Layer, run.Width, s.First, s.Second)));
 
     private const double WorthAnother = 1.5;        // how dear, in millimetres, the places a route runs through must be for it to look for others
 
@@ -732,8 +757,10 @@ public sealed partial class Autorouter
     private void Draw(NetPlan net, double[] widths, double viaRadius, double holeRadius, double left, double bottom, double right, double top, PairPlan? pair = null)
     {
         int Cell(double v, double o) => (int)Math.Clamp((v - o) / _pitch, -1e6, 1e6);
-        _search.Begin(Cell(left, _origin.X), Cell(bottom, _origin.Y), Cell(right, _origin.X), Cell(top, _origin.Y), net.Layers, net.Layers.Select(l => _history[l]).ToArray(), net.Layers.Select(l => Tolls(net.Net, l)).ToArray());
-        var reach = _rules.LargestClearance + Math.Max(viaRadius, widths.Max() / 2) + 2 * _pitch;
+        _search.Begin(Cell(left, _origin.X), Cell(bottom, _origin.Y), Cell(right, _origin.X), Cell(top, _origin.Y), net.Layers, net.Layers.Select(l => _history[l]).ToArray(), net.Layers.Select(l => Tolls(net.Net, l)).ToArray(),
+            pair is null && Enumerable.Range(0, widths.Length).Select(i => NarrowCost(net, i, widths[i])).ToArray() is var dear && dear.Any(d => d > 0) ? dear : null);
+        var full = Enumerable.Range(0, widths.Length).Select(i => pair is null && NarrowCost(net, i, widths[i]) > 0 ? FullWidth(net, i) : 0).ToArray();
+        var reach = _rules.LargestClearance + Math.Max(viaRadius, Math.Max(full.Max(), widths.Max()) / 2) + 2 * _pitch;
         var (x0, y0, x1, y1) = _search.Bounds;
 
         if (_board.Edge is { } edge)
@@ -786,6 +813,11 @@ public sealed partial class Autorouter
                         var d = widths[slot] / 2 + Clear(track, track2, s) + s.Radius + s.Slack - 1;
                         foreach (var (a, b) in s.Lines) _search.BlockLine(soft, slot, a, b, d);
                         foreach (var area in s.Areas) _search.BlockArea(soft, slot, area, d);
+                        if (full[slot] > 0)
+                        {
+                            foreach (var (a, b) in s.Lines) _search.NarrowLine(slot, a, b, d + (full[slot] - widths[slot]) / 2);
+                            foreach (var area in s.Areas) _search.NarrowArea(slot, area, d + (full[slot] - widths[slot]) / 2);
+                        }
                     }
                     _search.MarkVia(soft ? GridSearch.Soft : GridSearch.Hard, s.Lines, s.Areas, viaRadius + Clear(via, via2, s) + s.Radius + s.Slack - 1);
                 }
@@ -1122,6 +1154,8 @@ public sealed partial class Autorouter
                     // Nor off the path of its bus.
                     if (net.Bus is { Path.Length: > 0 } bus && bus.Off(a, c) + bus.Off(c, b) > Enumerable.Range(i, j - i).Sum(k => bus.Off(points[k], points[k + 1])) + _pitch) continue;
                     if (Tolls(net.Net, layer) is { } tolls && Toll(tolls, a, c) + Toll(tolls, c, b) > Enumerable.Range(i, j - i).Sum(k => Toll(tolls, points[k], points[k + 1])) + 0.5 * _pitch) continue;
+                    // Nor out of the room for a width it should have.
+                    if (Narrow(net, layer, width, a, c) + Narrow(net, layer, width, c, b) is > 0 and var tight && tight > Enumerable.Range(i, j - i).Sum(k => Narrow(net, layer, width, points[k], points[k + 1])) + 0.5 * _pitch) continue;
                     (next, corner) = (j, c);
                     break;
                 }

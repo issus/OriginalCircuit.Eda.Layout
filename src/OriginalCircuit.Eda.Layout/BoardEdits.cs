@@ -67,7 +67,7 @@ public sealed class BoardEdits
         new("via", "at net? diameter? hole? fit?", "Adds a via. \"fit\": 0.5 takes the nearest place within 0.5 mm that is clear.", (r, a) => r.Via(a)),
         new("moveVia", "at net? to? by? fit?", "Moves the via at a place. The tracks that end on it follow, and end on its centre.", (r, a) => r.MoveVia(a)),
         new("delete", "nets? area? layers? kinds? at? touching?", "Takes up tracks, arcs and vias (\"kinds\"): of nets, wholly in an area (or \"touching\" it), or the one at a place.", (r, a) => r.Delete(a)),
-        new("deadEnds", "nets?", "Takes up the tracks and vias that lead nowhere. Zones that have to be are poured first, as a track may end on one.", (r, a) => r.DeadEnds(a)),
+        new("deadEnds", "nets?", "Takes up the tracks and vias that lead nowhere, and cuts tracks that go on past the last thing they join back to there. Zones that have to be are poured first, as a track may end on one.", (r, a) => r.DeadEnds(a)),
         new("power", "nets? width? flood? replace?", "Gives grounds, supplies and the loops of converters their copper, before routing: layers of ground, supplies dividing theirs, areas at the parts of a loop. What has zones is left as it is, unless \"replace\" takes them away first.", (r, a) => r.Power(a)),
         new("repair", "nets? pairs? route?", "Takes up routing that clashes, as after parts have moved, and routes those nets again unless \"route\" is false.", (r, a) => r.Repair(a)),
         new("unroute", "nets?", "Takes up the tracks, arcs and vias of nets, or of all: all but the vias under large pads, which lead heat.", (r, a) => r.Unroute(a)),

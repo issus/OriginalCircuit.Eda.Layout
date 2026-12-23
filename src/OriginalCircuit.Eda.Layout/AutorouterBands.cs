@@ -809,7 +809,7 @@ public sealed partial class Autorouter
                     var room = (one is { } o ? o.Has - o.Needs : double.PositiveInfinity) + (two is { } t ? t.Has - t.Needs : double.PositiveInfinity);
                     if (room < -2) least += _pressure * (1 - room / width);
                 }
-                if (!double.IsPositiveInfinity(least)) Push(new Hop(at, slot, -2, 0, v.At, hop.Cost + least + Way(slot, hop.At, v.At), v, false));
+                if (!double.IsPositiveInfinity(least)) Push(new Hop(at, slot, -2, face.Sides[0], v.At, hop.Cost + least + Way(slot, hop.At, v.At), v, false));
             }
             // On to a track of the net that borders on where it can get to.
             if (onto is { Count: > 0 })
@@ -939,9 +939,8 @@ public sealed partial class Autorouter
                     var (to, by) = (way[i], way[i + 1]);
                     if (to.Takes is { } movers) taken.UnionWith(movers);
                     var map = _maps[plan.Layers[to.Slot]];
-                    // The triangle between the two, and the region of each.
-                    var face = map.Look(to.Half == -4 ? to.Gap : to.Half >= 0 ? to.Half ^ 1 : by.Half >= 0 && by.Slot == to.Slot ? by.Half : by.IsVia ? map.Locate((long)by.At.X, (long)by.At.Y)
-                        : map.Around(by.Point!).Where(map.IsFace).First(h => ReferenceEquals(map.Target(h), to.Point) || ReferenceEquals(map.Apex(h), to.Point)));
+                    // The triangle between the two, and the region of each. A via may lie on the rim of two, so where it was left by is known only from here.
+                    var face = map.Look(to.Half is -2 or -4 ? to.Gap : to.Half >= 0 ? to.Half ^ 1 : by.Half);
                     var ends = new List<int>[2];
                     for (var k = 0; k < 2; k++)
                     {
