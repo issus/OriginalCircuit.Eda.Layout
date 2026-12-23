@@ -11,6 +11,9 @@ eda-layout check Board.PcbDoc                                   # what is wrong 
 eda-layout try Board.PcbDoc edits.json                          # what the edits would do; saves nothing
 eda-layout apply Board.PcbDoc edits.json --out Board-2.PcbDoc   # does them, and saves if nothing is worse
 eda-layout check Board-2.PcbDoc --against Board.PcbDoc          # what differs between two boards
+eda-layout review Board-2.PcbDoc                                # how well it is routed, beyond the rules
+eda-layout plan Board.PcbDoc --afresh                           # where nets would run, and where there is no room
+eda-layout intent Board.PrjPcb                                  # what the schematics tell of how parts belong together
 ```
 
 It ends with 0 when all is well, 1 when a board has errors, got worse, or an edit could not be done, and 2 when it was called
@@ -46,18 +49,66 @@ wrongly. `--json` gives the result as JSON. `--each 50` lists up to 50 of anythi
 - Nets are a name, `"SPI_*"`, `"class:DDR"` or a list. Parts are a name, `"C1*"`, `"channel:DRV1"` or a list. Layers go by name,
   number, `"top"` or `"bottom"`.
 - `{"edits": [...], "currents": {"5V": 3}, "pour": false}` also checks that 5V can carry 3 A, and leaves the zones as they are.
+  `power` and `route` make its copper as wide, and its vias as large or as many, as the 3 A ask and there is room for; the check tells
+  where there was not. Give what the largest single load draws, not the sum: it is asked of the way to each part.
+- `"layerUses": {"L2": "ground", "L3": "highSpeed", "L4": "power"}` beside them says what layers are for: `signal`, `highSpeed`,
+  `ground` or `power`. Left out, it is read from the layers' names and what fills them.
 
 `eda-layout ops` lists every edit with its fields:
 
 | For | Edits |
 |-----|-------|
-| Parts | `move`, `beside`, `padAt`, `moveGroup`, `copyChannel` |
-| Copper by hand | `track`, `via`, `moveVia`, `delete`, `deadEnds` |
-| Copper worked out | `route`, `repair`, `fanOut`, `stitch`, `returnVias`, `tune` |
+| Parts | `move`, `beside`, `padAt`, `moveGroup`, `copyChannel`, `place` |
+| Copper by hand | `track`, `via`, `moveVia`, `delete`, `unroute`, `deadEnds` |
+| Copper worked out | `power`, `route`, `bus`, `repair`, `fanOut`, `stitch`, `fence`, `round`, `returnVias`, `tune`, `finish` |
 | Zones | `zone`, `changeZone`, `deleteZone`, `pour` |
 | Nets and rules | `padNet`, `rule`, `addRule`, `removeRule` |
 
 Changing a part's footprint needs a library and is not among them.
+
+## A whole board
+
+To lay a board out from its schematics, give the project, and let each step find what the one before it left:
+
+```json
+{
+  "currents": { "VBATT": 6, "3V3": 1.5 },
+  "layerUses": { "L2": "ground", "L5": "ground" },
+  "edits": [
+    { "do": "place" },
+    { "do": "power" },
+    { "do": "route", "seconds": 300, "finish": true },
+    { "do": "deadEnds" }
+  ]
+}
+```
+```
+eda-layout apply Board.PcbDoc whole.json --project Board.PrjPcb --out Board-2.PcbDoc
+eda-layout review Board-2.PcbDoc
+```
+
+- **`place`** comes before routing. The schematics tell which capacitor is for which pin, and what makes up a converter; the small parts
+  that stand far from their pins go to them, and others are nudged, turned or swapped where the routing planned for the whole board gets
+  shorter by it. A locked part stays, and so do connectors, buttons and test points unless named. Lock what has to be where it is.
+- **`power`** gives layers of ground their copper, divides layers of supplies, and covers the loops of converters and motor drives with
+  areas instead of tracks. A board that has zones keeps them unless `"replace": true`.
+- **`route`** does what is fast first and brings supplies down to their layers. `"viaInPad": "freely"` is for boards made with vias
+  filled and capped: a note says how many of them there are, as the board file itself does not tell the maker.
+- **`finish`** puts ground vias beside fast signals that change layers, then matches lengths.
+- A board that is routed already is taken up first: put `{ "do": "unroute" }` before `place`, and `"replace": true` in `power`. To
+  change a part of it only, do not: name the nets in `route` with `"replace": true`.
+
+"All is joined" does not say that it is good. Read all of the report, run `review`, and look at pictures of the board with its zones poured,
+beside those of the board you began with. The tool does not know voltages: a net of the mains, or any other that has to stay well away from
+the rest, needs a clearance rule of its own (`addRule`) before it is routed. Look for supplies on thin tracks, ground cut by what crosses it, fast nets with no way for
+their current to return, and detours. What the tool knows nothing of: how warm it gets, impedances other than by the board's profiles,
+and whether an antenna, a filter or a coupler still does what it was drawn for.
+
+`review` tells of pairs that part, vias that could be spared, fast tracks without copper beneath, layer changes without a ground via,
+groups spread over many layers, supply areas cut by tracks, and places where a supply is much narrower than elsewhere.
+
+`plan` takes seconds where routing takes minutes. Where it says that more tracks want through than fit, move parts there or give the board
+more layers; no router will do it.
 
 ## What an edit tells
 
@@ -115,4 +166,18 @@ eda-layout channels Board.PcbDoc
 ## Matching lengths
 
 `{"do": "tune"}` lengthens nets and pairs until every matched length rule is kept. Do it last: tuned tracks take up the room others
-would need. Its notes give each net's length before, after and wanted, and why one could not be brought there.
+would need. Its notes give each net's length before, after and wanted, and why one could not be brought there. Where many are short for
+want of room, plan for it: a longer way for the shortest nets, or parts farther apart.
+
+## High frequencies
+
+```json
+[
+  { "do": "route", "nets": "RF_*", "layers": "top", "viaCost": 20 },
+  { "do": "round", "nets": "RF_*" },
+  { "do": "fence", "nets": "RF_*", "net": "GND", "frequency": 10 }
+]
+```
+
+Route them before anything else, on one layer and over whole ground. `round` makes arcs of the corners; `fence` sets ground vias along
+both sides, close enough for the frequency in GHz. `bus` keeps nets that go the same way side by side, along a `path` you may give.

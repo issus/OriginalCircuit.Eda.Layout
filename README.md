@@ -37,12 +37,37 @@ result.Apply(board);   // nothing is on the board until now
   pads. `RoutingResult.Pairs` gives each pair's lengths and how much of it is coupled. A pair with no room for that, or with its
   pads next to each other, is routed as two nets.
 - Every step a track takes is measured against the true shapes, so fine-pitch pads need not lie on the grid.
-- Vias go through the whole board. One in a small pad is a last resort (`ViaInPad`).
+- Vias go through the whole board. One in a small pad is a last resort, unless `ViaInPad` is `Freely`: that is for boards made with
+  vias filled and capped, and `RoutedVia.TouchesPad` tells which have to be.
+- `LayerUses` says which layers are ground, supplies or for fast signals; left out, it is read from their names and what fills them.
+  Nothing is routed on a ground layer, and no signal on one for supplies.
 - What cannot be joined is reported with what walls it in.
 - `ForNet` gives a net its own layers and place in the order. `Areas` makes parts of the board dearer, or shuts them, for some nets
   or all: digital nets out of the analogue corner, for one. Tracks with a controlled impedance keep over supply copper, and so off
   the splits between pours, unless the way round is much longer (`ReferenceGapCost`).
 - The same board and options give the same result every time, unless a time limit cuts it short.
+
+In what order, and how:
+
+1. **A plan.** All nets are led through a coarse map of the board together and share out its room, layer by layer. What follows keeps to it where
+   it can (`PlanFirst`).
+2. **What matters most.** Differential pairs, then tracks between large pads and copper of nets with a large current (`Amperes`, or wide copper drawn
+   already), then other nets with an impedance or a length to keep. These stay over whole reference copper and change layers as little as they can.
+3. **The rest**, in ways between the obstacles instead of on a grid, so that tracks lie close together; `AnyAngle` lets them run at any angle.
+   A search on a grid finds what is left over.
+4. **Competition.** Tracks may cross at first; each pass makes crossing dearer and lays what is in conflict anew, pushing others aside.
+5. **Tidying.** Detours that are no longer needed go, and tracks are as wide as their rules prefer wherever there is room.
+
+Signals pay for cutting up ground and supply areas (`GroundCutCost`, `SupplyCutCost`), and for running between the pads of a part that a fast
+signal goes through. Supplies get tracks of `SupplyWidth`, and their pads are led straight down to a layer that has their copper (`DropSupplies`).
+Where `Amperes` tells a net's current, its tracks are as wide as that asks, and its vias as large or as many, as far as there is room: up to
+four times `SupplyWidth`, beyond which it wants an area.
+
+`Buses` keeps nets side by side, along a path you may give:
+
+```csharp
+new RoutingOptions { Buses = [new RoutingBus(["D0", "D1", "D2", "D3"]) { Path = [from, corner, to] }] }
+```
 
 Large parts are best led out first. `FanOut` gives each pad in the middle of a ball grid, and each supply pad, a via of its own beside it:
 
@@ -62,6 +87,57 @@ Each round may move what the ones before it laid. With `MakeWay` it may also mov
 connection in, as long as fewer are then left open. A net that comes apart again when it is poured is next joined between its
 pads, tracks and vias, which no pour can undo. Inner layers that one net's copper mostly fills are not routed on; name `Layers`
 to choose yourself.
+
+`RoutingFinish.Run(board, pour)` then adds the ground vias that fast signals need where they change layers, and matches lengths.
+
+### Is it good?
+
+A board where all is joined can still be a bad one. `RoutingReview.Of(board).Remarks` lists pairs that part, vias that could be spared, fast
+tracks without copper beneath, layer changes without a ground via, groups spread over many layers, supply areas cut by tracks, and wide
+copper joined by thin tracks only. Look at the board as well (see Views), with its zones poured.
+
+## From the schematics
+
+`DesignIntent` reads from a netlist how parts belong together, with no more to go by than how the sheets are drawn:
+
+```csharp
+var intent = DesignIntent.Read(netlist);        // any INetlist: in AltiumSharp, from ProjectNetlistBuilder
+// intent.Attachments   which capacitor, resistor or crystal is for which pin of which chip
+// intent.Loops         the parts a converter's or motor drive's switched current goes through
+// intent.Rails         the supplies, and what makes and uses them
+// intent.Bundles       nets that go from the same part or sheet to the same other
+```
+
+The steps that come before routing go by it:
+
+```csharp
+var places = PlacementPlan.Make(board, new PlacementOptions { Intent = intent });
+foreach (var move in places.Moves) Console.WriteLine(move);
+places.Apply(board);
+
+var power = PowerPlan.Make(board, new PowerPlanOptions { Intent = intent });
+power.Apply(board);
+pour();
+Autorouter.RouteAndPour(board, pour, new RoutingOptions { Areas = power.KeepOff });
+```
+
+- **`PlacementPlan`** brings small parts to the pins they are for, and nudges, turns or swaps others where the plan of the whole board's
+  routing gets shorter by it. Parts that are `Locked` stay, and so do connectors, buttons and test points unless `MayMove` says otherwise.
+- **`PowerPlan`** makes areas instead of tracks for what carries current: whole layers of ground, supplies dividing the layers given to
+  them, the loops of converters close round their parts, and ground over what is left of the outer layers. `Gaps` tells which pads an
+  area could not reach.
+- **`BoardPlan`** is the plan the router begins with, to be had by itself in seconds: `TightSpots` are the places where more tracks
+  want through than fit.
+
+## High frequencies
+
+```csharp
+CornerRounding.Plan(board, ["RF_IN"]).Apply(board);                                       // corners to arcs
+new ViaStitcher(board).Fence(["RF_IN"], "GND", new FenceOptions { Frequency = 10 }).Apply(board);   // ground vias along both sides
+```
+
+There is no field solver here. Impedances are those of the board's profiles, delays come from its stackup, and nothing is known of coupling: check
+memory buses and microwave structures with a tool that does.
 
 ## Lists of edits
 
@@ -132,7 +208,8 @@ Autorouter.RouteAndPour(board, pour, new RoutingOptions { Nets = plan.Nets });
 
 The plan takes up the tracks, arcs and vias that clash and what then leads nowhere, back to the nearest junction, and leaves the
 rest of the net. A differential pair goes whole, both nets of it (`KeepPairsWhole`). `Keep` names what must stay. Copper that has
-lost its net gets back the one of the pads it joins. `RoutingRepair.FindDeadEnds` finds what leads nowhere on any board.
+lost its net gets back the one of the pads it joins. `RoutingRepair.FindDeadEnds` finds what leads nowhere on any board;
+`TakeDeadEnds` takes it up, and cuts tracks back to the last thing they join.
 
 ## Placement
 
@@ -194,8 +271,10 @@ foreach (var z in ZoneCheck.FindSplits(board)) Console.WriteLine(z.Description);
 ### Tuning
 
 ```csharp
+LengthTuner.MatchToRules(board);                          // every matched length rule, in as many goes as it takes
+
 var tuner = new LengthTuner(board, new TuningOptions { Corners = MeanderCorners.Rounded });
-var result = tuner.TuneToRules();                         // every matched length rule
+var result = tuner.TuneToRules();                         // the same in one go, to look at before it is on the board
 // or: tuner.MatchDelays(["DQ0", "DQ1", "DQ2"], tolerance: 2);
 // or: tuner.MatchLengths(["USB0", "USB1"], Coord.FromMm(0.1));   nets or differential pairs
 
@@ -203,7 +282,7 @@ foreach (var n in result.Lengths.Where(n => n.Reason is not null)) Console.Write
 result.Apply(board);                                      // then pour the zones again
 ```
 
-- Meanders go beside the straight parts of a track, the longest first, as high as there is room for by the clearance rules, over as
+- Meanders go to both sides of the straight parts of a track, the longest first, as high as there is room for by the clearance rules, over as
   many parts as it takes. What is short by more than the tolerance is brought to the middle of what the tolerance allows.
 - A differential pair is lengthened as one: both tracks keep their gap and gain the same. The two nets are evened out where one of
   them runs alone first, then by low bows away from the other.
