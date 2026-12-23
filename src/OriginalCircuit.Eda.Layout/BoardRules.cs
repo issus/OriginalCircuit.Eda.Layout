@@ -26,7 +26,7 @@ public sealed class BoardRules
     private readonly double _default;
 
     // What a scope can ask about.
-    internal readonly record struct Subject(PcbScopeTest Kind, string? Net, int Layer, IPcbComponent? Component = null, IPcbZone? Zone = null, string? Pad = null, string? Pair = null);
+    internal readonly record struct Subject(PcbScopeTest Kind, string? Net, int Layer, IPcbComponent? Component = null, IPcbZone? Zone = null, string? Pad = null, string? Pair = null, bool IsBareHole = false);
 
     /// <summary>Reads a board's rules.</summary>
     /// <param name="board">The board.</param>
@@ -124,6 +124,11 @@ public sealed class BoardRules
     internal PcbDesignRule? RuleFor<TConstraint>(Subject s) where TConstraint : PcbRuleConstraint =>
         _rules.FirstOrDefault(rule => rule.Constraint is TConstraint && Covers(rule.Scope, s) == true);
 
+    // The most important rule of a kind that surely covers two things, one by each of its scopes.
+    internal PcbDesignRule? RuleBetween<TConstraint>(Subject a, Subject b) where TConstraint : PcbRuleConstraint =>
+        _rules.FirstOrDefault(rule => rule.Constraint is TConstraint
+            && (Covers(rule.Scope, a) == true && Covers(rule.SecondScope, b) == true || Covers(rule.Scope, b) == true && Covers(rule.SecondScope, a) == true));
+
     // The impedance profile a net's tracks are made to on a layer: its pair's, or its own.
     internal string? Profile(string net, int layer) =>
         (_pairOfNet.ContainsKey(net) ? First<PcbRuleConstraint.PairGap>(new Subject(PcbScopeTest.Track, net, layer))?.Profile : null)
@@ -135,11 +140,13 @@ public sealed class BoardRules
         var first = _clearances.Select(r => Covers(r.Scope, s)).ToArray();
         var second = _clearances.Select(r => Covers(r.SecondScope, s)).ToArray();
         static char Mark(bool? b) => b is null ? '?' : b.Value ? '1' : '0';
-        var key = $"{(int)s.Kind}:{string.Concat(first.Select(Mark))}{string.Concat(second.Select(Mark))}";
+        // A hole without copper is no pad: it keeps the plain gap, whatever a rule asks between pads and tracks.
+        var kind = s.IsBareHole ? (PcbScopeTest)(-1) : s.Kind;
+        var key = $"{(int)kind}:{string.Concat(first.Select(Mark))}{string.Concat(second.Select(Mark))}";
         if (!_signatures.TryGetValue(key, out id))
         {
             _signatures[key] = id = _seen.Count;
-            _seen.Add((first, second, s.Kind));
+            _seen.Add((first, second, kind));
         }
         return _subjects[s] = id;
     }
@@ -156,7 +163,7 @@ public sealed class BoardRules
     }
 
     private int SignatureOf(CopperShape s) => s.Rules >= 0 ? s.Rules
-        : s.Rules = SignatureOf(new Subject(s.Kind, s.Net, s.Layer, s.Component, s.Zone, _padsMatter && s.Source is IPcbPad p ? $"{s.Component?.Designator}-{p.Designator}" : null));
+        : s.Rules = SignatureOf(new Subject(s.Kind, s.Net, s.Layer, s.Component, s.Zone, _padsMatter && s.Source is IPcbPad p ? $"{s.Component?.Designator}-{p.Designator}" : null, IsBareHole: s.IsBareHole));
 
     private readonly Dictionary<(string, int), double> _pairLeast = new();
 

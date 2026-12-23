@@ -21,7 +21,7 @@ internal sealed class TestBoard : IPcbDocument
         public Coord HoleSize { get; init; }
         public PadHoleType HoleType => PadHoleType.Round;
         public bool IsPlated { get; init; } = true;
-        public int Layer { get; init; }
+        public int Layer { get; set; }
         public Coord SolderMaskExpansion => Coord.Zero;
         public int CornerRadiusPercentage => 0;
         public string? NetName { get; set; }
@@ -47,6 +47,113 @@ internal sealed class TestBoard : IPcbDocument
         public int EndLayer { get; init; }
         public string? NetName { get; set; }
         public CoordRect Bounds => CoordRect.FromCenterAndSize(Location, Diameter, Diameter);
+    }
+
+    // A component: pads, a courtyard and solids given round its reference point as it stands unturned on the top.
+    public sealed class Part : IPcbComponent
+    {
+        private List<List<CoordPoint>> _courtyard = [];
+        private List<PcbSolid> _solids = [];
+        private readonly List<Pad> _pads = [];
+        private int _bottom;
+
+        public Part(string designator, CoordPoint location, int bottomLayer) => (Designator, Location, Name, _bottom) = (designator, location, designator, bottomLayer);
+
+        public Part WithCourtyard(double x1, double y1, double x2, double y2)
+        {
+            _courtyard.Add([At(x1, y1), At(x2, y1), At(x2, y2), At(x1, y2)]);
+            return this;
+        }
+
+        public Part WithSolid(double x1, double y1, double x2, double y2, double bottom, double top)
+        {
+            _solids.Add(new PcbSolid([At(x1, y1), At(x2, y1), At(x2, y2), At(x1, y2)], Mm(bottom), Mm(top), PcbSide.Top));
+            return this;
+        }
+
+        internal CoordPoint At(double x, double y) => new(Location.X + Mm(x), Location.Y + Mm(y));
+        internal void Add(Pad pad) => _pads.Add(pad);
+
+        public string Name { get; set; }
+        public string? Description { get; set; }
+        public CoordRect Bounds => CoordRect.Empty;
+        public Coord Height { get; set; }
+        public int Layer { get; private set; } = 1;
+        public string? Designator { get; }
+        public CoordPoint Location { get; private set; }
+        public double Rotation { get; private set; }
+        public IReadOnlyList<IReadOnlyList<CoordPoint>> Courtyard => _courtyard;
+        public IReadOnlyList<PcbSolid> Solids => _solids;
+        public IReadOnlyList<IPcbPad> Pads => _pads;
+
+        private void Each(Func<CoordPoint, CoordPoint> to)
+        {
+            foreach (var p in _pads) p.Location = to(p.Location);
+            _courtyard = _courtyard.Select(l => l.Select(to).ToList()).ToList();
+            _solids = _solids.Select(s => s with { Outline = s.Outline.Select(to).ToList() }).ToList();
+        }
+
+        public void MoveTo(CoordPoint location)
+        {
+            Coord dx = location.X - Location.X, dy = location.Y - Location.Y;
+            Each(p => new CoordPoint(p.X + dx, p.Y + dy));
+            Location = location;
+        }
+
+        public void RotateBy(double degrees, CoordPoint? center = null)
+        {
+            var about = center ?? Location;
+            Each(p => p.RotateAround(about, degrees));
+            Location = Location.RotateAround(about, degrees);
+            Rotation = ((Rotation + degrees) % 360 + 360) % 360;
+        }
+
+        public void Flip()
+        {
+            var x = Location.X;
+            Each(p => new CoordPoint(x + x - p.X, p.Y));
+            Layer = Layer == 1 ? _bottom : 1;
+            foreach (var p in _pads.Where(p => p.Layer != All)) p.Layer = p.Layer == 1 ? _bottom : 1;
+            _solids = _solids.Select(s => s with { Side = s.Side == PcbSide.Top ? PcbSide.Bottom : PcbSide.Top }).ToList();
+            Rotation = ((180 - Rotation) % 360 + 360) % 360;
+        }
+
+        public IReadOnlyList<IPcbTrack> Tracks => [];
+        public IReadOnlyList<IPcbVia> Vias => [];
+        public IReadOnlyList<IPcbArc> Arcs => [];
+        public IReadOnlyList<IPcbText> Texts => [];
+        public IReadOnlyList<IPcbRegion> Regions => [];
+        public void AddPad(IPcbPad pad) => throw new NotSupportedException();
+        public bool RemovePad(IPcbPad pad) => throw new NotSupportedException();
+        public void AddTrack(IPcbTrack track) => throw new NotSupportedException();
+        public bool RemoveTrack(IPcbTrack track) => throw new NotSupportedException();
+        public void AddVia(IPcbVia via) => throw new NotSupportedException();
+        public bool RemoveVia(IPcbVia via) => throw new NotSupportedException();
+        public void AddArc(IPcbArc arc) => throw new NotSupportedException();
+        public bool RemoveArc(IPcbArc arc) => throw new NotSupportedException();
+        public void AddText(IPcbText text) => throw new NotSupportedException();
+        public bool RemoveText(IPcbText text) => throw new NotSupportedException();
+        public void AddRegion(IPcbRegion region) => throw new NotSupportedException();
+        public bool RemoveRegion(IPcbRegion region) => throw new NotSupportedException();
+    }
+
+    public List<Part> PartList { get; } = [];
+
+    public Part AddPart(string designator, double x, double y)
+    {
+        var part = new Part(designator, P(x, y), Layers[^1].Id);
+        PartList.Add(part);
+        return part;
+    }
+
+    // A pad of a component, given from its reference point.
+    public Pad AddPad(Part part, string net, double x, double y, double width = 1, double height = 1, double hole = 0)
+    {
+        var at = part.At(x, y);
+        var pad = AddPad(net, at.X.ToMm(), at.Y.ToMm(), width, height, hole > 0 ? All : 1, hole);
+        pad.Designator = (part.Pads.Count + 1).ToString();
+        part.Add(pad);
+        return pad;
     }
 
     private sealed record Net(string Name) : IPcbNet;
@@ -93,7 +200,7 @@ internal sealed class TestBoard : IPcbDocument
     public IReadOnlyList<IPcbZone> Zones => [];
     public IReadOnlyList<IPcbKeepout> Keepouts => KeepoutList;
     public IReadOnlyList<PcbDesignRule> DesignRules => Rules;
-    public IReadOnlyList<IPcbComponent> Components => [];
+    public IReadOnlyList<IPcbComponent> Components => PartList;
     public IReadOnlyList<IPcbPad> Pads => PadList;
     public IReadOnlyList<IPcbVia> Vias => ViaList;
     public IReadOnlyList<IPcbTrack> Tracks => TrackList;
@@ -115,7 +222,7 @@ internal sealed class TestBoard : IPcbDocument
                 CoordPoint At(Coord dx, Coord dy) => new(p.Location.X + dx, p.Location.Y + dy);
                 copper.Add(new PcbCopperShape(p, p.HoleSize > Coord.Zero ? PcbScopeTest.ThroughHolePad : PcbScopeTest.SmdPad, l.Id, p.NetName)
                 {
-                    Areas = [new PcbCopperArea([At(-x, -y), At(x, -y), At(x, y), At(-x, y)], [])],
+                    Areas = [new PcbCopperArea([At(-x, -y), At(x, -y), At(x, y), At(-x, y)], [])], Component = PartList.FirstOrDefault(c => c.Pads.Contains(p)),
                 });
             }
         return copper;

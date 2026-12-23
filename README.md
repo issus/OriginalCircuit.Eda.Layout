@@ -79,6 +79,31 @@ The plan takes up the tracks, arcs and vias that clash and what then leads nowhe
 rest of the net. A differential pair goes whole, both nets of it (`KeepPairsWhole`). `Keep` names what must stay. Copper that has
 lost its net gets back the one of the pads it joins. `RoutingRepair.FindDeadEnds` finds what leads nowhere on any board.
 
+## Placement
+
+```csharp
+var placement = new BoardPlacement(board);
+foreach (var f in placement.Check()) Console.WriteLine(f.Message);      // "The courtyards of C18 and C17 overlap by 1.1 mm"
+
+// Beside another part, courtyard to courtyard, turned by 90 degrees; look before moving.
+var pose = placement.Beside(c1, Direction.Right, u1, gap, pose: placement.PoseOf(c1) with { Rotation = 90 });
+if (placement.Try(c1, pose).Count == 0) placement.Place(c1, pose);
+```
+
+- `Check` and `Try` find courtyards that overlap (and by how much), leads that come through under a part on the other side, pads too
+  near pads, tracks, vias, holes, keepouts and the board's edge, parts off the board or over its edge, and parts that break a
+  height or component clearance rule. A part that draws no courtyard is taken as the ground its pads and body cover.
+- `WithPadAt` lines up a pad with a place, in X, in Y or both. `MoveGroup` moves parts as a block, with the tracks and vias that
+  join only them; `TryGroup` looks first.
+- `BoardPlacement.Loop(pads)` measures the loop a converter's current takes: its area and length, in straight lines between pads.
+- `PathFrom(pad)` lists a net's pads in the order its copper reaches them, each with the pad it lies behind, to see that
+  protection comes first.
+- `Facing(connector)` tells whether a connector opens towards the nearest edge of the board. It works out the opening from how far the
+  body reaches beyond the pads; give the direction yourself for one that stands upright.
+- `PadPositions` notes where the pads are, to list the parts whose pads turned when footprints were changed.
+
+What a moved part was joined to stays behind; see Repair.
+
 ## Lengths
 
 ```csharp
