@@ -203,6 +203,7 @@ internal sealed class TestBoard : IPcbDocument
     }
 
     public IReadOnlyList<PcbLayerInfo> Layers { get; set; }
+    public void Rename(int layer, string name) => Layers = Layers.Select(l => l.Id == layer ? l with { Name = name } : l).ToList();
     public PcbOutline? Outline { get; set; }
     public CoordPoint Origin { get; set; }
     public List<PcbStackLayerInfo> StackupList { get; } = [];
@@ -315,7 +316,8 @@ internal sealed class TestBoard : IPcbDocument
         Rules[at] = Rules[at] with { Constraint = constraint };
     }
 
-    public void CreateKeepout(IReadOnlyList<CoordPoint> outline, IReadOnlyList<int> layers, bool blocksTracks = true, bool blocksVias = true, bool blocksPours = true) => throw new NotSupportedException();
+    public void CreateKeepout(IReadOnlyList<CoordPoint> outline, IReadOnlyList<int> layers, bool blocksTracks = true, bool blocksVias = true, bool blocksPours = true) =>
+        KeepoutList.Add(new Keepout(outline, layers, blocksTracks, blocksVias, blocksPours));
     public void AddDesignRule(PcbDesignRule rule) => Rules.Add(rule);
     public bool RemoveDesignRule(string name) => Rules.RemoveAll(r => r.Name == name) > 0;
     public void AddComponent(IPcbComponent component) => throw new NotSupportedException();

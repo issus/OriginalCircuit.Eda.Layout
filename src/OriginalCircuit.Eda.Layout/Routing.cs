@@ -16,6 +16,12 @@ public sealed record RoutingOptions
     public IReadOnlyCollection<int>? Layers { get; init; }
 
     /// <summary>
+    /// What some copper layers are given to, by id, where <see cref="LayerUses.Read"/> would not tell it right from their names, planes
+    /// and pours; null for none. Signals are not routed on layers for ground or supplies unless <see cref="Layers"/> names them.
+    /// </summary>
+    public IReadOnlyDictionary<int, LayerUse>? LayerUses { get; init; }
+
+    /// <summary>
     /// Whether to find the ways of all tracks first, as bands that can be pushed aside, and their exact places afterwards. This
     /// packs tracks as closely as their rules allow. What cannot be joined so is routed on a grid, as everything is when false.
     /// </summary>
@@ -140,7 +146,10 @@ public enum ViaInPad
     /// <summary>They may where any other way is much longer, or there is none.</summary>
     LastResort,
 
-    /// <summary>They may, as anywhere else.</summary>
+    /// <summary>
+    /// They may, as anywhere else, and one straight down from the pad is as good as any. This is for boards made with vias in pads
+    /// filled with epoxy and capped with copper, which draw no solder away: <see cref="RoutedVia.TouchesPad"/> tells which have to be.
+    /// </summary>
     Freely,
 }
 

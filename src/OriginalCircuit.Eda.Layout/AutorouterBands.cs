@@ -52,12 +52,13 @@ public sealed partial class Autorouter
     private double _pressure;
 
     // Lays what it can of these nets as bands. What it cannot is left open, for the grid.
-    private void RouteBands(List<NetPlan> work, Stopwatch clock, IProgress<RoutingProgress>? progress)
+    // When relaying, it takes up what has been routed so far and goes on from there.
+    private void RouteBands(List<NetPlan> work, Func<bool> isLate, IProgress<RoutingProgress>? progress, bool relay)
     {
         var poured = _document.Zones.Select(z => z.NetName).OfType<string>().Concat(_board.Planes.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var plans = work.Where(n => n.Pair is null && !poured.Contains(n.Net) && !HasTolls(n) && !n.Islands.Any(i => i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
-        if (!plans.Any(n => Open(n).Count > 1)) return;
-        var nets = Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Bus?.Place ?? int.MaxValue).ThenBy(n => n.Bus?.Plans.IndexOf(n) ?? 0).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList());
+        if (!relay && !plans.Any(n => Open(n).Count > 1)) return;
+        if (Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Bus?.Place ?? int.MaxValue).ThenBy(n => n.Bus?.Plans.IndexOf(n) ?? 0).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList(), relay) is not { } nets) return;
 
         var queue = new Queue<BandNet>(nets.Where(n => Groups(n).Count > 1));
         var waiting = new HashSet<BandNet>(queue);
@@ -71,12 +72,15 @@ public sealed partial class Autorouter
             {
                 _ct.ThrowIfCancellationRequested();
                 waiting.Remove(net);
+                if (budget > 0 && nets.Sum(n => n.Lost) > 8 * nets.Count + 50) budget = 0;
                 if (net.GivenUp) continue;
                 foreach (var lost in JoinPieces(net, budget-- > 0)) Again(lost);
                 if (net.GivenUp && Narrow(net)) Again(net);     // there may be room for a narrower one
                 progress?.Report(new RoutingProgress(round, net.Plan.Net, nets.Sum(n => n.Routes.Count), 0, nets.Count(n => n.GivenUp)));
             }
-            var late = budget <= 0 || round >= 60 || _options.TimeLimit is { } limit && clock.Elapsed > limit * 0.6;
+            // Where it comes out, a net makes way a few times. Where all keep pushing each other out it never does, and what is left open is
+            // for the grid.
+            var late = budget <= 0 || round >= 60 || nets.Sum(n => n.Lost) > 8 * nets.Count + 50 || isLate();
             var crowded = Crowded();
             var had = nets.Where(n => n.GivenUp).ToHashSet();
             if (crowded.Count > 0)
@@ -114,6 +118,7 @@ public sealed partial class Autorouter
         if (!_options.AnyAngle) for (var i = 0; i < 3; i++) foreach (var plan in plans) Square(plan);
         // Only now: what is joined on to later has to be where it stays.
         foreach (var plan in plans) FindIslands(plan);
+
 
         void Again(BandNet net)
         {
@@ -327,8 +332,9 @@ public sealed partial class Autorouter
         return map;
     }
 
-    // Draws the maps, and lays on them as bands the tracks on the board that may move.
-    private List<BandNet> Spread(List<NetPlan> plans)
+    // Draws the maps, and lays on them as bands the tracks on the board that may move, and when relaying all routed so far. Null when too
+    // many of those cannot be made out as bands.
+    private List<BandNet>? Spread(List<NetPlan> plans, bool relay)
     {
         var stuck = new HashSet<Wiring>();      // those that cannot be made out as bands stay what they are
         while (true)
@@ -336,7 +342,7 @@ public sealed partial class Autorouter
             var laid = new List<(NetPlan Plan, Wiring Wiring, List<Strand> Strands)>();
             var index = new ShapeIndex(LayoutBoard.Millimetre);
             foreach (var plan in plans)
-                foreach (var wiring in plan.Routes.Where(r => r.Originals is not null && !stuck.Contains(r)).ToList())
+                foreach (var wiring in plan.Routes.Where(r => (relay || r.Originals is not null) && !stuck.Contains(r)).ToList())
                 {
                     if (Strands(wiring) is { } strands && !wiring.Shapes.Any(s => s.Kind == PcbScopeTest.Track && index.Near(s, 0).Any(o => CopperShape.SegmentDistance(s.Lines[0].A, s.Lines[0].B, o.Lines[0].A, o.Lines[0].B).D < 1)))
                     {
@@ -371,6 +377,7 @@ public sealed partial class Autorouter
                 return nets.Values.ToList();
             }
             foreach (var (_, wiring, _) in laid) Add(wiring);
+            if (relay && stuck.Count > 5 + laid.Count / 20) return null;
         }
     }
 
@@ -418,7 +425,7 @@ public sealed partial class Autorouter
     private bool Tie(BandNet net, Wiring wiring, List<Strand> strands, Dictionary<Sketch.Node, double> places)
     {
         var plan = net.Plan;
-        var route = new BandRoute { Net = net, Joins = [], Rigid = wiring };
+        var route = new BandRoute { Net = net, Joins = [], Rigid = wiring.Originals is null ? null : wiring };
         foreach (var via in wiring.Vias) PutVia(route, via.Location.X.ToRaw(), via.Location.Y.ToRaw(), via);
         net.Routes.Add(route);
         foreach (var strand in strands)

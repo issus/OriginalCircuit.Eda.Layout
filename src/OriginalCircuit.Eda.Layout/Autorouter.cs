@@ -23,6 +23,7 @@ public sealed partial class Autorouter
     private readonly GridSearch _search;
     private readonly Dictionary<int, float[]> _history = new();
     private readonly int[] _layers;
+    private readonly IReadOnlyDictionary<int, LayerUse> _uses;
     private readonly IPcbDocument _document;
     private readonly List<PairPlan> _pairs = [];
     private bool _keepAll;   // whether new tracks of other nets may no longer be crossed
@@ -74,6 +75,7 @@ public sealed partial class Autorouter
         };
         _board = new LayoutBoard(board, _rules, _options.MayMove is null ? null : Movable);
         if (_board.Signal.Length == 0) throw new ArgumentException("The board has no signal layer to route on.", nameof(board));
+        _uses = LayerUses.Read(board, _options.LayerUses);
         _layers = _options.Layers is { } asked ? _board.Signal.Where(asked.Contains).ToArray() : UsableLayers();
         _document = board;
 
@@ -119,7 +121,7 @@ public sealed partial class Autorouter
     {
         if (_board.Edge is not { } edge) return _board.Signal;
         var whole = Size(edge);
-        return _board.Signal.Where((layer, i) => i == 0 || i == _board.Signal.Length - 1 || !_board.Shapes.Where(s => s.Layer == layer && s.Kind == PcbScopeTest.Zone)
+        return _board.Signal.Where(l => _uses[l] != LayerUse.Ground).DefaultIfEmpty(_board.Signal[0]).Where(layer => layer == _board.Signal[0] || layer == _board.Signal[^1] || !_board.Shapes.Where(s => s.Layer == layer && s.Kind == PcbScopeTest.Zone)
             .GroupBy(s => s.Net).Any(g => g.Sum(s => s.Areas.Sum(Size)) > whole / 2)).ToArray();
         static double Size(CopperArea a) => Math.Abs(a.Outer.Select((p, i) => p.X * a.Outer[(i + 1) % a.Outer.Length].Y - a.Outer[(i + 1) % a.Outer.Length].X * p.Y).Sum()) / 2;
     }
@@ -134,6 +136,8 @@ public sealed partial class Autorouter
             else if (_rules.TrackWidth(net, layer) is { } w) layers.Add((layer, w.Preferred.ToRaw(), w.Min.ToRaw()));
             else if (!_rules.HasWidthRule(net, layer)) layers.Add((layer, _options.DefaultWidth.ToRaw(), _options.DefaultWidth.ToRaw()));
         }
+        // Layers for supplies are for supplies, unless they are all there is.
+        if (asked?.Layers is null && _options.Layers is null && _rules.RoleOf(net) is not (NetRole.Power or NetRole.Ground) && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
         var via = _rules.ViaSize(net);
         var (diameter, hole) = (via?.Diameter.Preferred ?? _options.DefaultViaDiameter, via?.Hole.Preferred ?? _options.DefaultViaHole);
         if (_rules.AnnularRing(net) is { } ring && hole + ring * 2 > diameter)
@@ -183,78 +187,49 @@ public sealed partial class Autorouter
 
         PlanPairs(work);
         var lifted = work.SelectMany(n => n.Routes).ToList();
-        if (_options.Bands)
-        {
-            foreach (var net in work.Where(n => ReferenceEquals(n.Pair?.P, n) || n.Pair is null && HasTolls(n)).OrderBy(n => n.Turn).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase)) JoinAll(net, 2);
-            RouteBands(work, clock, progress);
-        }
+        int pass = 0, conflicts = 0;
         // Pairs first, since they need the most room; then short nets, which have the fewest ways to go.
         List<NetPlan> Sorted(IEnumerable<NetPlan> nets) => nets.Select(n => n.Pair?.P ?? n).Distinct()
             .OrderBy(n => n.Pair is { } two ? Math.Min(two.P.Turn, two.N.Turn) : n.Turn).ThenBy(n => n.Pair is null).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
-        var todo = Sorted(work.Where(n => Open(n).Count > 1));
-        // What is left may fit without moving anything. If not, what is there is only given up for something better.
-        Dictionary<NetPlan, List<Wiring>>? kept = null;
-        if (_options.Bands && todo.Count > 0)
+        if (!_options.Bands) Negotiate(1);
+        else
         {
+            var fresh = _history.ToDictionary(h => h.Key, h => (float[])h.Value.Clone());
+            // What is not for bands first, and settled among itself: the bands go round it.
+            Negotiate(0.25, work.Where(n => n.Pair is not null || HasTolls(n)));
+            RouteBands(work, Until(0.4), progress, relay: false);
+            // What is left may fit without moving anything. If not, what is there is only given up for something better.
             Fill();
-            todo = Sorted(work.Where(n => Open(n).Count > 1));
-            kept = work.ToDictionary(n => n, n => n.Routes.ToList());
-            foreach (var net in todo) foreach (var n in Both(net)) n.Failures.Clear();
-        }
-        var open = Left();
-        int pass = 0, conflicts = 0;
-        var congestion = 2f;
-        while (todo.Count > 0 || pass == 0)
-        {
-            pass++;
-            foreach (var net in todo)
+            var best = Keep();
+            // For a few, what is near them can move.
+            if (best.Open > 0 && best.Open <= Math.Max(4, work.Count / 10))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                JoinAll(net, congestion);
-                progress?.Report(new RoutingProgress(pass, net.Net, _nets.Values.Sum(n => n.Routes.Count), conflicts, _nets.Values.Sum(n => n.Failures.Count)));
+                Negotiate(0.6);
+                best = Better(best);
             }
-            // Two that keep wanting one place need more to part them than ones that have just met.
-            var clashing = Clashes(bump: true, 1 + pass * 0.3f);
-            conflicts = clashing.Count;
-            if (conflicts == 0) break;
-            var last = pass >= _options.MaxPasses || _options.TimeLimit is { } limit && clock.Elapsed > limit;
-            if (last)
+            // For many, bands that push each other out one at a time get nowhere: all of it is done again on the grid, where everything
+            // can be in everything's way at first and prices settle who gives way.
+            if (best.Open > 0)
             {
-                // Settle: take out the route most in the way until none is, then look for free ways for those taken out.
-                var removed = new HashSet<NetPlan>();
-                while (clashing.Count > 0)
+                foreach (var net in work)
                 {
-                    var worst = clashing.OrderByDescending(c => c.Value).ThenBy(c => c.Key.Net.Net, StringComparer.OrdinalIgnoreCase).First().Key;
-                    TakeOut(worst);
-                    removed.Add(worst.Net.Pair?.P ?? worst.Net);
-                    clashing = Clashes(bump: false);
-                }
-                _keepAll = true;
-                foreach (var net in Sorted(removed))
-                {
+                    foreach (var r in net.Routes.Except(lifted).ToList()) Remove(r);
+                    foreach (var r in lifted.Where(r => ReferenceEquals(r.Net, net)).Except(net.Routes).ToList()) Add(r);
                     FindIslands(net);
-                    JoinAll(net, 0);
                 }
-                break;
+                foreach (var (layer, was) in fresh) _history[layer] = was;
+                Negotiate(0.9);
+                Fill();
+                var other = Keep();
+                if (other.Open > best.Open || other.Open == best.Open && other.Length >= best.Length) Return(best);
+                else
+                {
+                    // And then made into bands, which are pulled tight, and push for what is still open.
+                    RouteBands(work, Until(1), progress, relay: true);
+                    Fill();
+                    Better(other);
+                }
             }
-            foreach (var route in clashing.Keys) TakeOut(route);
-            todo = Sorted(clashing.Keys.Select(r => r.Net));
-            if (pass % 2 == 1) todo.Reverse();   // nor should the same one always choose first
-            foreach (var net in todo) FindIslands(net);
-            congestion = Math.Min(congestion * 1.5f, 500);
-        }
-
-        if (kept is not null && Left() >= open)
-        {
-            foreach (var (net, routes) in kept)
-            {
-                foreach (var r in net.Routes.Except(routes).ToList()) Remove(r);
-                foreach (var r in routes.Except(net.Routes).ToList()) Add(r);
-                net.Failures.Clear();
-                FindIslands(net);
-            }
-            todo = Sorted(work.Where(n => Open(n).Count > 1));
-            Fill();
         }
 
         foreach (var net in work) Straighten(net);
@@ -268,7 +243,7 @@ public sealed partial class Autorouter
         var tracks = made.SelectMany(r => r.Runs.SelectMany(run => run.Points.Zip(run.Points.Skip(1))
             .Select(s => new RoutedTrack(r.Net.Net, run.Layer, s.First.ToCoordPoint(), s.Second.ToCoordPoint(), Coord.FromRaw((int)Math.Round(run.Width))))))
             .Where(t => !there.Contains((t.NetName, t.Layer, t.Start, t.End, t.Width)) && !there.Contains((t.NetName, t.Layer, t.End, t.Start, t.Width))).ToList();
-        return new RoutingResult(tracks, made.SelectMany(r => r.Vias).ToList(), skipped.Concat(work.SelectMany(n => n.Failures.Values)).ToList(), made.Count, pass)
+        return new RoutingResult(tracks, made.SelectMany(r => r.Vias).ToList(), skipped.Concat(work.SelectMany(n => n.Failures.Values)).ToList(), made.Count, Math.Max(1, pass))
         {
             Pairs = _pairs.Where(p => p.P.Routes.Concat(p.N.Routes).Any(r => r.Originals is null)).Select(Report).ToList(),
             Removed = lost, OpenBefore = before, OpenAfter = _nets.Values.Sum(n => Math.Max(0, Open(n).Count - 1)),
@@ -276,12 +251,88 @@ public sealed partial class Autorouter
 
         static NetPlan[] Both(NetPlan net) => net.Pair is { } pair ? [pair.P, pair.N] : [net];
         int Left() => work.Sum(n => Math.Max(0, Open(n).Count - 1));
+        List<NetPlan> Todo() => Sorted(work.Where(n => Open(n).Count > 1));
+        // Whether a part of the time there is has gone.
+        Func<bool> Until(double part) => () => _options.TimeLimit is { } limit && clock.Elapsed > limit * part;
+
+        (Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) Keep() => (work.ToDictionary(n => n, n => n.Routes.ToList()), Left(),
+            work.SelectMany(n => n.Routes).Sum(r => r.Runs.Sum(run => run.Points.Zip(run.Points.Skip(1)).Sum(s => Distance(s.First, s.Second))) + r.Vias.Count * _options.ViaCost.ToRaw()));
+
+        void Return((Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) to)
+        {
+            foreach (var (net, routes) in to.Routes)
+            {
+                foreach (var r in net.Routes.Except(routes).ToList()) Remove(r);
+                foreach (var r in routes.Except(net.Routes).ToList()) Add(r);
+            }
+            foreach (var net in to.Routes.Keys) FindIslands(net);
+            Fill();
+        }
+
+        // Keeps what there is now if it is better than what there was, and that otherwise.
+        (Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) Better((Dictionary<NetPlan, List<Wiring>> Routes, int Open, double Length) than)
+        {
+            var now = Keep();
+            if (now.Open < than.Open || now.Open == than.Open && now.Length < than.Length) return now;
+            Return(than);
+            return than;
+        }
+
         // Joins what can be with everything else where it is.
         void Fill()
         {
+            foreach (var net in work) net.Failures.Clear();
             _keepAll = true;
-            foreach (var net in todo) JoinAll(net, 0);
+            foreach (var net in Todo()) JoinAll(net, 0);
             _keepAll = false;
+        }
+
+        // Joins what is open with others in the way, and lets those that clash choose again, dearer each time, until none does.
+        void Negotiate(double part, IEnumerable<NetPlan>? only = null)
+        {
+            var isLate = Until(part);
+            var todo = only is null ? Todo() : Sorted(only.Where(n => Open(n).Count > 1));
+            foreach (var net in todo) foreach (var n in Both(net)) n.Failures.Clear();
+            var congestion = 2f;
+            for (var turn = 1; todo.Count > 0; turn++)
+            {
+                pass++;
+                foreach (var net in todo)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    JoinAll(net, congestion);
+                    progress?.Report(new RoutingProgress(pass, net.Net, _nets.Values.Sum(n => n.Routes.Count), conflicts, _nets.Values.Sum(n => n.Failures.Count)));
+                }
+                // Two that keep wanting one place need more to part them than ones that have just met.
+                var clashing = Clashes(bump: true, 1 + turn * 0.3f);
+                conflicts = clashing.Count;
+                if (conflicts == 0) break;
+                if (turn >= _options.MaxPasses || isLate())
+                {
+                    // Settle: take out the route most in the way until none is, then look for free ways for those taken out.
+                    var removed = new HashSet<NetPlan>();
+                    while (clashing.Count > 0)
+                    {
+                        var worst = clashing.OrderByDescending(c => c.Value).ThenBy(c => c.Key.Net.Net, StringComparer.OrdinalIgnoreCase).First().Key;
+                        TakeOut(worst);
+                        removed.Add(worst.Net.Pair?.P ?? worst.Net);
+                        clashing = Clashes(bump: false);
+                    }
+                    _keepAll = true;
+                    foreach (var net in Sorted(removed))
+                    {
+                        FindIslands(net);
+                        JoinAll(net, 0);
+                    }
+                    _keepAll = false;
+                    break;
+                }
+                foreach (var route in clashing.Keys) TakeOut(route);
+                todo = Sorted(clashing.Keys.Select(r => r.Net));
+                if (turn % 2 == 1) todo.Reverse();   // nor should the same one always choose first
+                foreach (var net in todo) FindIslands(net);
+                congestion = Math.Min(congestion * 1.5f, 500);
+            }
         }
     }
 
