@@ -42,13 +42,14 @@ public sealed class TautPathTests
     [InlineData(-1)]
     public void One_peg_inside_the_circle_of_another_counts_for_nothing(int side)
     {
-        // The corner of a track, and that of the pad it goes round, for the next track out.
-        Pt corner = new(0, 100 * -side), pad = new(20, 0);
-        TautPath.Peg[] pegs = [new(corner, 350, side, new Pt(0, -5000 * side), 0), new(pad, 100, side, new Pt(20, -5000 * side), 1), new(corner, 350, side, new Pt(0, -5000 * side), 2)];
-        var way = TautPath.Find(new Pt(-4000, 3000 * side), new Pt(4000, 3000 * side), pegs);
-        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, corner, corner).D > 349));
+        // Down round two points and up again, outside a track that goes round them already.
+        Pt P(double x, double y) => new(x, y * side);
+        TautPath.Peg At(double x, double y, double distance, int gate) => new(P(x, y), distance, side, P(x < 20000 ? 0 : 40000, 0), gate);
+        TautPath.Peg[] pegs = [At(15000, 6000, 100, 0), At(14978, 5900, 350, 1), At(15000, 6000, 100, 1), At(15000, 6000, 100, 2), At(25000, 6000, 100, 3), At(25022, 5900, 350, 4), At(25000, 6000, 100, 4), At(25000, 6000, 100, 5)];
+        var way = TautPath.Find(P(3000, 16500), P(37000, 16500), pegs);
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, P(14978, 5900), P(25022, 5900)).D > 349));
         // It turns one way all along, and not back on itself.
         Assert.All(way.Zip(way.Skip(1), way.Skip(2)), s => Assert.True(Turn(s.First, s.Second, s.Third) * side > 0, string.Join(" ", way)));
-        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(s.Second.X > s.First.X));
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(s.Second.X > s.First.X, string.Join(" ", way)));
     }
 }
