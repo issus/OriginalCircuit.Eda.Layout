@@ -203,15 +203,20 @@ internal sealed class Sketch
     {
         var h = _hints.TryGetValue((x / HintCell, y / HintCell), out var near) && !near.Gone ? near.Edge : _last;
         if (!IsLive(h)) h = Enumerable.Range(0, _next.Count).First(IsLive);
-        for (var steps = 0; steps < 4 * _next.Count + 100; steps++)
+        var turn = 1u;
+        for (var steps = 0; steps < 2 * _next.Count + 100; steps++)
         {
-            // Start at a side that changes from step to step, or a walk among walls could go round for ever.
-            for (var i = steps % 3; i > 0; i--) h = _next[h];
+            // Start at a side that changes without a pattern, or a walk among walls could go round for ever.
+            turn = turn * 1664525 + 1013904223;
+            for (var i = (turn >> 16) % 3; i > 0; i--) h = _next[h];
             var moved = false;
             for (var i = 0; i < 3 && !moved; i++, h = moved ? h : _next[h])
                 if (Side(_origin[h], _origin[h ^ 1], x, y) < 0 && _next[h ^ 1] >= 0) (h, moved) = (h ^ 1, true);
             if (!moved) return _last = h;
         }
+        // Unlucky: look at them all.
+        for (h = 0; h < _next.Count; h++)
+            if (IsLive(h) && Side(_origin[h], _origin[h ^ 1], x, y) >= 0 && Side(_origin[_next[h]], _origin[_next[h] ^ 1], x, y) >= 0 && Side(_origin[_next[_next[h]]], _origin[_next[_next[h]] ^ 1], x, y) >= 0) return _last = h;
         throw new InvalidOperationException("A place could not be found on the map of a layer.");
     }
 
