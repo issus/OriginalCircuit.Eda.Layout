@@ -41,4 +41,89 @@ public sealed class BandTests
         var result = RouteAndCheck(board, new RoutingOptions { Layers = [1], MaxPasses = 2 });
         Assert.Empty(result.Vias);
     }
+
+    // A slot with room for four tracks has three in it, spread out; B is where the fourth would have to go.
+    private static (TestBoard Board, List<IPcbTrack> Tracks) HalfFull()
+    {
+        var board = new TestBoard(30, 12);
+        board.AddPad("WALL", 15, 2.575, 1, 5.15);
+        board.AddPad("WALL2", 15, 9.425, 1, 5.15);     // 1.7 mm between them
+        var tracks = new List<IPcbTrack>();
+        foreach (var (net, y) in new[] { ("A", 5.5), ("B", 6.0), ("C", 6.5) })
+        {
+            board.AddPad(net, 3, y + (y - 6) * 3, 0.5, 0.5);
+            board.AddPad(net, 27, y + (y - 6) * 3, 0.5, 0.5);
+            tracks.Add(board.CreateTrack(P(3, y + (y - 6) * 3), P(12, y), Mm(0.2), 1, net));
+            tracks.Add(board.CreateTrack(P(12, y), P(18, y), Mm(0.2), 1, net));
+            tracks.Add(board.CreateTrack(P(18, y), P(27, y + (y - 6) * 3), Mm(0.2), 1, net));
+        }
+        board.AddPad("FAR", 3, 1, 0.5, 0.5);
+        board.AddPad("FAR", 12, 1, 0.5, 0.5);
+        tracks.Add(board.CreateTrack(P(3, 1), P(12, 1), Mm(0.2), 1, "FAR"));
+        board.AddPad("NEW", 3, 5.2, 0.5, 0.5);
+        board.AddPad("NEW", 27, 5.2, 0.5, 0.5);
+        return (board, tracks);
+    }
+
+    [Fact]
+    public void A_new_track_pushes_those_in_its_way_aside()
+    {
+        var (board, tracks) = HalfFull();
+        var result = RouteAndCheck(board, new RoutingOptions { Layers = [1], MayMove = _ => true });
+
+        Assert.Empty(result.Vias);
+        Assert.Contains(tracks[^1], board.Tracks);                                     // nobody pressed on that one
+        Assert.DoesNotContain(result.Removed, o => ReferenceEquals(o, tracks[^1]));
+        Assert.NotEmpty(result.Removed);
+        // Those pushed keep their order through the slot.
+        double At(string net) => board.TrackList.Where(t => t.NetName == net && Math.Min(t.Start.X.ToMm(), t.End.X.ToMm()) <= 15 && Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()) >= 15)
+            .Select(t => t.Start.Y.ToMm() + (t.End.Y - t.Start.Y).ToMm() * (15 - t.Start.X.ToMm()) / (t.End.X - t.Start.X).ToMm()).Single();
+        Assert.True(At("A") < At("NEW") && At("NEW") < At("B") && At("B") < At("C"));
+    }
+
+    [Fact]
+    public void Nothing_is_pushed_that_may_not_move()
+    {
+        var (board, tracks) = HalfFull();
+        var result = new Autorouter(board, new RoutingOptions { Layers = [1] }).Route();
+        Assert.Empty(result.Removed);
+        Assert.Equal("NEW", Assert.Single(result.Failures).NetName);
+    }
+
+    [Fact]
+    public void Where_there_is_room_beside_nothing_is_pushed()
+    {
+        var board = new TestBoard(30, 12);
+        board.AddPad("A", 3, 5);
+        board.AddPad("A", 27, 5);
+        var track = board.CreateTrack(P(3, 5), P(27, 5), Mm(0.2), 1, "A");
+        board.AddPad("B", 5, 6, 0.5, 0.5);
+        board.AddPad("B", 25, 6, 0.5, 0.5);
+        board.AddPad("X", 15, 6.4, 0.5, 1);           // B has to go round this, on A's side
+        board.AddPad("Y", 15, 9.5, 0.5, 4.5);
+
+        var result = RouteAndCheck(board, new RoutingOptions { Layers = [1], MayMove = _ => true });
+
+        Assert.Empty(result.Removed);
+        Assert.Contains(track, board.Tracks);
+    }
+
+    [Fact]
+    public void A_net_with_meeting_tracks_and_vias_is_pushed_whole()
+    {
+        var board = new TestBoard(30, 12);
+        foreach (var (x, y) in new[] { (3.0, 6.0), (27.0, 6.0), (20.0, 9.0) }) board.AddPad("T", x, y, 0.5, 0.5, layer: x == 20 ? 2 : 1);
+        board.CreateTrack(P(3, 6), P(20, 6), Mm(0.2), 1, "T");
+        board.CreateTrack(P(20, 6), P(27, 6), Mm(0.2), 1, "T");
+        board.CreateTrack(P(20, 6), P(20, 7), Mm(0.2), 1, "T");
+        board.CreateVia(P(20, 7), Mm(0.5), Mm(0.25), 1, 2, "T");
+        board.CreateTrack(P(20, 7), P(20, 9), Mm(0.2), 2, "T");
+        board.AddPad("WALL", 10, 2.725, 1, 5.45);
+        board.AddPad("WALL2", 10, 9.275, 1, 5.45);     // 1.1 mm: room for two, but not with one in the middle
+        board.AddPad("NEW", 5, 5, 0.5, 0.5);
+        board.AddPad("NEW", 15, 5, 0.5, 0.5);
+        var result = RouteAndCheck(board, new RoutingOptions { Layers = [1], MayMove = _ => true });
+        Assert.NotEmpty(result.Removed);
+        Assert.All(result.Tracks, t => Assert.Equal(Mm(0.2), t.Width));
+    }
 }

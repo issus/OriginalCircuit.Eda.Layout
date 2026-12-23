@@ -244,16 +244,32 @@ public sealed class AutorouterTests
         if (!makeWay) Assert.Equal(4, board.TrackList.Count);
     }
 
-    [Fact]
-    public void What_walls_a_pad_in_stays_when_moving_it_gains_nothing()
+    // A's pads at both sides, and a loop of B round the left one.
+    private static TestBoard InALoop(double right, double width)
     {
-        // B can only go where it is: the board ends just behind A's pad.
         var board = new TestBoard(20, 20, 1);
         board.AddPad("A", 1, 10, 1.6, 1);
-        board.AddPad("A", 17, 10);
+        board.AddPad("A", right, 10, width, 1);
         board.AddPad("B", 0.7, 3);
         board.AddPad("B", 0.7, 17);
         foreach (var (x0, y0, x1, y1) in new[] { (0.7, 3.0, 8.0, 3.0), (8.0, 3.0, 8.0, 17.0), (8.0, 17.0, 0.7, 17.0) }) board.CreateTrack(P(x0, y0), P(x1, y1), Mm(0.2), 1, "B");
+        return board;
+    }
+
+    [Fact]
+    public void What_walls_a_pad_in_makes_way_where_it_can_go_round_the_other()
+    {
+        var board = InALoop(17, 1);
+        Assert.True(Autorouter.RouteAndPour(board, () => { }, new RoutingOptions { Nets = ["A"], MakeWay = true })[^1].IsComplete);
+        Assert.Equal([], ClearanceCheck.Run(board).Select(v => v.Description));
+        Assert.All(BoardConnectivity.Find(board), n => Assert.Single(n.Value));
+    }
+
+    [Fact]
+    public void What_walls_a_pad_in_stays_when_moving_it_gains_nothing()
+    {
+        // B can only go where it is: the board ends just behind both of A's pads.
+        var board = InALoop(19, 1.6);
         var before = board.TrackList.ToList();
 
         var rounds = Autorouter.RouteAndPour(board, () => { }, new RoutingOptions { Nets = ["A"], MakeWay = true });

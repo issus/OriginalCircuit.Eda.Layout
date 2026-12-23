@@ -33,6 +33,12 @@ internal sealed class ShapeIndex(double bucket)
         foreach (var list in ListsFor(s)) list.Add(s);
     }
 
+    public void Clear()
+    {
+        _buckets.Clear();
+        _large.Clear();
+    }
+
     public void Remove(CopperShape s)
     {
         foreach (var list in ListsFor(s)) list.Remove(s);

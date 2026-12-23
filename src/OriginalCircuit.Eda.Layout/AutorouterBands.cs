@@ -13,9 +13,12 @@ public sealed partial class Autorouter
     private sealed class BandRoute
     {
         public required BandNet Net { get; init; }
-        public required object A { get; init; }              // what it joins: a piece of the net, by its list, or another route's via
-        public required object B { get; init; }
-        public List<(int Slot, Sketch.Band Band)> Legs { get; } = [];
+        public required List<object> Joins { get; init; }    // pieces of the net, by their lists, or other routes, by their vias
+        public Wiring? Rigid { get; set; }                   // what it is on the board, as long as nothing presses on it
+        public Wiring? Was { get; set; }                     // the same once something does
+        public HashSet<Sketch.Vertex> Knots { get; } = [];   // where tracks of it meet, or end at nothing
+        public Dictionary<Sketch.Band, List<Pt>> Shape { get; } = new(ReferenceEqualityComparer.Instance);
+        public List<Sketch.Band> Legs { get; } = [];
         public List<(long X, long Y, List<(int Map, Sketch.Vertex Vertex, Obstacle Via)> Points)> Vias { get; } = [];
         public List<CopperShape> ViaShapes { get; } = [];
     }
@@ -27,6 +30,7 @@ public sealed partial class Autorouter
         public required double[] Widths { get; set; }
         public required CopperShape[] ViaLooks { get; init; }
         public List<List<(int Slot, Sketch.Vertex Vertex)>> Pieces { get; } = [];
+        public List<List<CopperShape>> Islands { get; } = [];                         // their copper
         public List<BandRoute> Routes { get; } = [];
         public Dictionary<(long, long), double> Sites { get; } = new();    // what a via costs there; infinity where none can be
         public int Lost;                                     // how often it had to make way
@@ -46,13 +50,12 @@ public sealed partial class Autorouter
     private void RouteBands(List<NetPlan> work, Stopwatch clock, IProgress<RoutingProgress>? progress)
     {
         var poured = _document.Zones.Select(z => z.NetName).OfType<string>().Concat(_board.Planes.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var plans = work.Where(n => n.Pair is null && n.Routes.Count == 0 && !poured.Contains(n.Net) && !HasTolls(n) && Open(n).Count > 1 && !n.Islands.Any(i => i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
-        if (plans.Count == 0) return;
-        foreach (var layer in _board.Signal) _maps[layer] = Draw(layer);
-        var nets = plans.OrderBy(n => n.Turn).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).Select(Prepare).ToList();
+        var plans = work.Where(n => n.Pair is null && !poured.Contains(n.Net) && !HasTolls(n) && !n.Islands.Any(i => i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
+        if (!plans.Any(n => Open(n).Count > 1)) return;
+        var nets = Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList());
 
-        var queue = new Queue<BandNet>(nets);
-        var waiting = new HashSet<BandNet>(nets);
+        var queue = new Queue<BandNet>(nets.Where(n => Groups(n).Count > 1));
+        var waiting = new HashSet<BandNet>(queue);
         _pressure = 1;
         var budget = 60 * nets.Count + 300;
         List<(BandRoute Route, Wiring Wiring)> shaped;
@@ -116,8 +119,9 @@ public sealed partial class Autorouter
         var pressure = _pressure;
         _pressure = 1e6;       // no more in a gap than fits
         foreach (var net in nets)
-            foreach (var route in net.Routes.ToList())
+            foreach (var route in net.Routes.Where(r => r.Rigid is null).ToList())
             {
+                if (!net.Routes.Contains(route)) continue;
                 _ct.ThrowIfCancellationRequested();
                 Give(route);
                 JoinPieces(net, mayDisturb: false);
@@ -154,13 +158,141 @@ public sealed partial class Autorouter
         return map;
     }
 
+    // Draws the maps, and lays on them as bands the tracks on the board that may move.
+    private List<BandNet> Spread(List<NetPlan> plans)
+    {
+        var stuck = new HashSet<Wiring>();      // those that cannot be made out as bands stay what they are
+        while (true)
+        {
+            var laid = new List<(NetPlan Plan, Wiring Wiring, List<Strand> Strands)>();
+            var index = new ShapeIndex(LayoutBoard.Millimetre);
+            foreach (var plan in plans)
+                foreach (var wiring in plan.Routes.Where(r => r.Originals is not null && !stuck.Contains(r)).ToList())
+                {
+                    if (Strands(wiring) is { } strands && !wiring.Shapes.Any(s => s.Kind == PcbScopeTest.Track && index.Near(s, 0).Any(o => CopperShape.SegmentDistance(s.Lines[0].A, s.Lines[0].B, o.Lines[0].A, o.Lines[0].B).D < 1)))
+                    {
+                        foreach (var s in wiring.Shapes) index.Add(s);
+                        laid.Add((plan, wiring, strands));
+                    }
+                    else stuck.Add(wiring);
+                }
+            foreach (var (_, wiring, _) in laid) Remove(wiring);
+            _maps.Clear();
+            _bandVias.Clear();
+            _viaOwner.Clear();
+            foreach (var layer in _board.Signal) _maps[layer] = Draw(layer);
+            var nets = plans.ToDictionary(p => p, Prepare);
+            var before = stuck.Count;
+            var places = new Dictionary<Sketch.Node, double>(ReferenceEqualityComparer.Instance);
+            foreach (var (plan, wiring, strands) in laid)
+            {
+                if (Tie(nets[plan], wiring, strands, places)) continue;
+                stuck.Add(wiring);
+                break;
+            }
+            if (stuck.Count == before)
+            {
+                foreach (var band in nets.Values.SelectMany(n => n.Routes).SelectMany(r => r.Legs)) _maps[band.Look.Layer].Tighten(band);
+                return nets.Values.ToList();
+            }
+            foreach (var (_, wiring, _) in laid) Add(wiring);
+        }
+    }
+
+    // A track from one end, via or meeting to the next, by its corners.
+    private sealed record Strand(int Layer, List<Pt> Points, double Width);
+
+    private static List<Strand>? Strands(Wiring wiring)
+    {
+        var strands = new List<Strand>();
+        var vias = wiring.Vias.Select(v => Pt.Of(v.Location)).ToHashSet();
+        foreach (var layer in wiring.Runs.GroupBy(r => r.Layer))
+        {
+            var pieces = layer.SelectMany(r => r.Points.Zip(r.Points.Skip(1)).Select(s => (A: s.First, B: s.Second, r.Width))).Where(s => s.A != s.B).ToList();
+            var at = pieces.SelectMany(s => new[] { (P: s.A, S: s), (P: s.B, S: s) }).ToLookup(s => s.P, s => s.S);
+            // Two that meet elsewhere than at their ends would have to be cut first.
+            for (var i = 0; i < pieces.Count; i++)
+                for (var j = 0; j < i; j++)
+                {
+                    var (s, o) = (pieces[i], pieces[j]);
+                    var shared = s.A == o.A || s.A == o.B ? s.A : s.B == o.A || s.B == o.B ? s.B : (Pt?)null;
+                    if (shared is null && CopperShape.SegmentDistance(s.A, s.B, o.A, o.B).D < 1) return null;
+                    if (shared is { } p && (s.A == p ? s.B : s.A) is var x && (o.A == p ? o.B : o.A) is var y && Math.Min(CopperShape.SegmentDistance(x, x, o.A, o.B).D, CopperShape.SegmentDistance(y, y, s.A, s.B).D) < 1) return null;
+                }
+            bool Ends(Pt p) => vias.Contains(p) || at[p].Count() != 2 || Math.Abs(at[p].First().Width - at[p].Last().Width) > 1;
+            var left = pieces.ToHashSet();
+            foreach (var start in at.Select(g => g.Key).Where(Ends))
+                foreach (var first in at[start])
+                {
+                    if (!left.Remove(first)) continue;
+                    var points = new List<Pt> { start, first.A == start ? first.B : first.A };
+                    while (!Ends(points[^1]))
+                    {
+                        var next = at[points[^1]].First(s => left.Contains(s));
+                        left.Remove(next);
+                        points.Add(next.A == points[^1] ? next.B : next.A);
+                    }
+                    strands.Add(new Strand(layer.Key, points, first.Width));
+                }
+            if (left.Count > 0) return null;       // rings
+        }
+        return strands;
+    }
+
+    // Lays a route that is on the board on the maps; false when it does not fit them.
+    private bool Tie(BandNet net, Wiring wiring, List<Strand> strands, Dictionary<Sketch.Node, double> places)
+    {
+        var plan = net.Plan;
+        var route = new BandRoute { Net = net, Joins = [], Rigid = wiring };
+        foreach (var via in wiring.Vias) PutVia(route, via.Location.X.ToRaw(), via.Location.Y.ToRaw(), via);
+        net.Routes.Add(route);
+        foreach (var strand in strands)
+        {
+            var slot = Array.IndexOf(plan.Layers, strand.Layer);     // it may be where new tracks of the net may not go
+            var map = _maps[strand.Layer];
+            var ends = new Sketch.Vertex[2];
+            for (var k = 0; k < 2; k++)
+            {
+                var p = k == 0 ? strand.Points[0] : strand.Points[^1];
+                var v = ends[k] = map.Insert((long)p.X, (long)p.Y);
+                if (v.Owners.Any(o => o.Shape is not { } s || !Same(s.Net, plan.Net))) return false;
+                if (net.Pieces.FirstOrDefault(q => q.Any(e => e.Slot == slot && ReferenceEquals(e.Vertex, v))) is { } piece) route.Joins.Add(piece);
+                else if (!route.Vias.Any(q => (q.X, q.Y) == (v.X, v.Y)))
+                {
+                    // Where it ends on a pad but not in its middle, that is where it joins it.
+                    var dot = new CopperShape { Source = wiring, Kind = PcbScopeTest.Track, Layer = strand.Layer, Net = plan.Net, Lines = [(p, p)], Radius = strand.Width / 2 }.Measure();
+                    var of = new Obstacle { Shape = dot };
+                    v.Owners.Add(of);
+                    map.Touch(v);
+                    route.Knots.Add(v);
+                    foreach (var q in net.Pieces.Zip(net.Islands).Where(q => q.Second.Any(s => Touch(s, dot))).Select(q => q.First)) route.Joins.Add(q);
+                }
+            }
+            if (ReferenceEquals(ends[0], ends[1])) return false;
+            var line = strand.Points.Skip(1).SkipLast(1).Select(p => new Sketch.Vertex { X = (long)p.X, Y = (long)p.Y }).Prepend(ends[0]).Append(ends[1]).ToList();
+            if (map.Trace(line) is not { } crossings || crossings.Any(c => !Passable(map, c.Edge, plan.Net) || map.BandAlong(c.Edge) is not null)) return false;
+            if (crossings.Count == 0 && map.EdgeBetween(ends[0], ends[1]) is var e && (e < 0 || map.BandAlong(e >> 1) is not null || map.CountOn(e >> 1) > 0)) return false;
+            // Of another width than new ones, it needs a look of its own: what is remembered goes by that.
+            var look = slot >= 0 && Math.Abs(strand.Width - net.Widths[slot]) < 1 ? net.Looks[slot] : new CopperShape { Source = plan, Kind = PcbScopeTest.Track, Layer = strand.Layer, Net = plan.Net };
+            var band = new Sketch.Band { Look = look, Width = strand.Width, Owner = route };
+            map.Lay(band, ends[0], ends[1], crossings, places);
+            route.Legs.Add(band);
+            route.Shape[band] = strand.Points;
+        }
+        foreach (var via in wiring.Shapes.Where(s => s.Kind == PcbScopeTest.Via))
+            foreach (var q in net.Pieces.Zip(net.Islands).Where(q => q.Second.Any(s => Touch(s, via))).Select(q => q.First)) route.Joins.Add(q);
+        return true;
+    }
+
     private BandNet Prepare(NetPlan plan)
     {
         var net = new BandNet { Plan = plan, Looks = plan.Layers.Select(l => new CopperShape { Source = plan, Kind = PcbScopeTest.Track, Layer = l, Net = plan.Net }).ToArray(), Widths = plan.Widths,
             ViaLooks = plan.Layers.Select(l => new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = l, Net = plan.Net }).ToArray() };
-        foreach (var island in Open(plan))
+        // What of the net is on the board for good, joined by what of its tracks cannot be moved.
+        foreach (var island in BoardConnectivity.Islands(_board, plan.Net, plan.Routes.SelectMany(r => r.Shapes).ToList()).Where(i => i.Any(s => s.Source is IPcbPad)))
         {
             var piece = new List<(int, Sketch.Vertex)>();
+            net.Islands.Add(island);
             foreach (var s in island)
                 if (Array.IndexOf(plan.Layers, s.Layer) is var slot and >= 0)
                 {
@@ -501,7 +633,7 @@ public sealed partial class Autorouter
 
     // What it costs to take a band up, more each time its net has had to make way.
     private double Disturb(BandNet net, Sketch.Band band) => Disturb(net, (BandRoute)band.Owner);
-    private double Disturb(BandNet net, BandRoute route) => ReferenceEquals(route.Net, net) ? double.PositiveInfinity : 2 + 1.5 * route.Net.Lost + (route.Net.Plan.Turn < net.Plan.Turn ? 20 : 0);
+    private double Disturb(BandNet net, BandRoute route) => ReferenceEquals(route.Net, net) ? double.PositiveInfinity : (route.Rigid is null ? 2 : 5) + 1.5 * route.Net.Lost + (route.Net.Plan.Turn < net.Plan.Turn ? 20 : 0);
 
     // Places for a via in a triangle: its middle, those of its sides, and some on a grid between.
     private static IEnumerable<(long X, long Y)> Sites(BandNet net, Sketch map, Sketch.Face face)
@@ -573,8 +705,7 @@ public sealed partial class Autorouter
         foreach (var r in net.Routes) parent[r] = r;
         foreach (var r in net.Routes)
         {
-            parent[Root(r)] = Root(r.A);
-            parent[Root(r)] = Root(r.B);
+            foreach (var o in r.Joins) parent[Root(r)] = Root(o);
         }
         return net.Pieces.SelectMany(p => p.Select(q => (Owner: (object)p, q.Slot, q.Vertex)))
             .Concat(net.Routes.SelectMany(r => r.Vias.SelectMany(v => v.Points).Select(q => (Owner: (object)r, Slot: Array.IndexOf(net.Plan.Layers, q.Map), q.Vertex)).Where(q => q.Slot >= 0)))
@@ -597,7 +728,7 @@ public sealed partial class Autorouter
             object OwnerOf(List<(object Owner, int Slot, Sketch.Vertex Vertex)> of, Hop hop) => of.First(o => o.Slot == hop.Slot && ReferenceEquals(o.Vertex, hop.Point)).Owner;
             // What is in the way goes; what was joined to it by its vias too. Then the ends may be gone as well.
             var (first, last) = (found.Hops[^1], found.Hops[0]);
-            var route = new BandRoute { Net = net, A = OwnerOf(source, first), B = OwnerOf(goals, last) };
+            var route = new BandRoute { Net = net, Joins = [OwnerOf(source, first), OwnerOf(goals, last)] };
             foreach (var r in found.InTheWay)
                 if (r.Net.Routes.Contains(r)) { Give(r); lost.Add(r.Net); }
             if (!Lay(route, found.Hops))
@@ -643,21 +774,21 @@ public sealed partial class Autorouter
                 gaps.Add((h >> 1, after == 0 ? null : map.Crossing(h & ~1, after - 1)));
             }
             var band = new Sketch.Band { Look = net.Looks[slot], Width = net.Widths[slot], Owner = route };
-            route.Legs.Add((slot, band));
+            route.Legs.Add(band);
             // Going over one edge twice, the second crossing's place is told from the first's.
             map.Lay(band, a, b, gaps);
         }
         return true;
     }
 
-    private Dictionary<int, Sketch.Vertex> PutVia(BandRoute route, long x, long y)
+    private Dictionary<int, Sketch.Vertex> PutVia(BandRoute route, long x, long y, RoutedVia? there = null)
     {
         var plan = route.Net.Plan;
-        var via = new RoutedVia(plan.Net, new Pt(x, y).ToCoordPoint(), plan.ViaDiameter, plan.ViaHole, _board.Copper[0].Id, _board.Copper[^1].Id, Site(route.Net, x, y) > _options.ViaCost.ToMm() + 0.01);
+        var via = there ?? new RoutedVia(plan.Net, new Pt(x, y).ToCoordPoint(), plan.ViaDiameter, plan.ViaHole, _board.Copper[0].Id, _board.Copper[^1].Id, Site(route.Net, x, y) > _options.ViaCost.ToMm() + 0.01);
         var points = new List<(int, Sketch.Vertex, Obstacle)>();
         foreach (var layer in _board.Signal)
         {
-            var shape = new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = layer, Net = plan.Net, Lines = [(new Pt(x, y), new Pt(x, y))], Radius = plan.ViaDiameter.ToRaw() / 2.0 }.Measure();
+            var shape = new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = layer, Net = plan.Net, Lines = [(new Pt(x, y), new Pt(x, y))], Radius = via.Diameter.ToRaw() / 2.0 }.Measure();
             var of = new Obstacle { Shape = shape };
             var v = _maps[layer].Insert(x, y);
             v.Owners.Add(of);
@@ -676,8 +807,8 @@ public sealed partial class Autorouter
     private void Give(BandRoute route)
     {
         if (!route.Net.Routes.Remove(route)) return;
-        foreach (var other in route.Net.Routes.Where(r => ReferenceEquals(r.A, route) || ReferenceEquals(r.B, route)).ToList()) Give(other);
-        foreach (var (slot, band) in route.Legs) _maps[route.Net.Plan.Layers[slot]].Remove(band);
+        foreach (var other in route.Net.Routes.Where(r => r.Joins.Contains(route)).ToList()) Give(other);
+        foreach (var band in route.Legs) _maps[band.Look.Layer].Remove(band);
         foreach (var (_, _, points) in route.Vias)
             foreach (var (layer, v, of) in points)
             {
@@ -685,6 +816,13 @@ public sealed partial class Autorouter
                 if (v.Owners.Count == 0) _maps[layer].Remove(v);
                 if (!v.Gone) _maps[layer].Touch(v);
             }
+        foreach (var v in route.Knots)
+        {
+            var map = _maps.Values.First(m => m.Has(v));
+            v.Owners.RemoveAll(o => o.Shape is { } s && ReferenceEquals(s.Source, route.Rigid ?? route.Was));
+            if (v.Owners.Count == 0) map.Remove(v);
+            if (!v.Gone) map.Touch(v);
+        }
         foreach (var s in route.ViaShapes) { _bandVias.Remove(s); _viaOwner.Remove(s); }
     }
 
@@ -736,14 +874,58 @@ public sealed partial class Autorouter
     // inside it really has.
     private List<(BandRoute Route, Wiring Wiring)> PullTight(IEnumerable<BandRoute> routes)
     {
-        var made = new Dictionary<Sketch.Band, List<Pt>>(ReferenceEqualityComparer.Instance);
         var all = routes.ToList();
-        foreach (var layer in all.SelectMany(r => r.Legs.Select(l => r.Net.Plan.Layers[l.Slot])).Distinct().Order().ToList())
+        while (true)
+        {
+            var wirings = Pull(all);
+            // What was on the board gives way where the new tracks press on it, or have no room beside it; and so on from there.
+            var pressed = all.Any(r => r.Rigid is not null) ? Pressed(wirings) : [];
+            if (pressed.Count == 0) return wirings;
+            foreach (var route in pressed) (route.Was, route.Rigid) = (route.Rigid, null);
+        }
+    }
+
+    private HashSet<BandRoute> Pressed(List<(BandRoute Route, Wiring Wiring)> all)
+    {
+        var pressed = new HashSet<BandRoute>();
+        var index = new ShapeIndex(LayoutBoard.Millimetre);
+        var owner = new Dictionary<CopperShape, BandRoute>(ReferenceEqualityComparer.Instance);
+        foreach (var (route, wiring) in all) foreach (var s in wiring.Shapes) { index.Add(s); owner[s] = route; }
+        foreach (var (route, wiring) in all.Where(a => a.Route.Rigid is null))
+        {
+            var cramped = false;
+            foreach (var s in wiring.Shapes)
+            {
+                cramped |= Hits(s, _board.Index) || Hits(s, _routed) || OffBoard(s);
+                foreach (var other in index.Near(s, _rules.LargestClearance).ToList())
+                {
+                    if (Same(other.Net, s.Net) || CopperShape.Gap(s, other, _rules.Clearance(s, other)).Gap >= _rules.Clearance(s, other) - 2) continue;
+                    if (owner[other].Rigid is not null) pressed.Add(owner[other]);
+                    else cramped = true;
+                }
+            }
+            if (!cramped) continue;
+            foreach (var band in route.Legs)
+            {
+                var map = _maps[band.Look.Layer];
+                foreach (var gate in Gates(map, band))
+                    for (var i = 0; i < map.CountOn(gate.Half >> 1); i++)
+                        if (map.Crossing(gate.Half, i).Band.Owner is BandRoute { Rigid: not null } beside) pressed.Add(beside);
+            }
+        }
+        return pressed;
+    }
+
+    private List<(BandRoute Route, Wiring Wiring)> Pull(List<BandRoute> all)
+    {
+        var made = new Dictionary<Sketch.Band, List<Pt>>(ReferenceEqualityComparer.Instance);
+        foreach (var route in all.Where(r => r.Rigid is not null)) foreach (var (band, points) in route.Shape) made[band] = points;
+        foreach (var layer in all.SelectMany(r => r.Legs.Select(l => l.Look.Layer)).Distinct().Order().ToList())
         {
             var map = _maps[layer];
             var gatesOf = new Dictionary<Sketch.Band, List<Gate>>(ReferenceEqualityComparer.Instance);
             var inside = new Dictionary<Sketch.Band, HashSet<Sketch.Band>>(ReferenceEqualityComparer.Instance);   // those between each and what it bends round
-            foreach (var band in all.SelectMany(r => r.Legs.Where(l => r.Net.Plan.Layers[l.Slot] == layer).Select(l => l.Band)))
+            foreach (var band in all.Where(r => r.Rigid is null).SelectMany(r => r.Legs.Where(l => l.Look.Layer == layer)))
             {
                 var gates = Gates(map, band);
                 var pegs = Pegs(map, band, gates, made);
@@ -769,8 +951,9 @@ public sealed partial class Autorouter
         }
         return all.Select(route =>
         {
+            if (route.Rigid is { } there) return (route, there);
             var wiring = new Wiring { Net = route.Net.Plan };
-            foreach (var (slot, band) in route.Legs) if (made[band].Count > 1) wiring.Runs.Add((route.Net.Plan.Layers[slot], made[band], band.Width));
+            foreach (var band in route.Legs) if (made[band].Count > 1) wiring.Runs.Add((band.Look.Layer, made[band], band.Width));
             foreach (var s in route.ViaShapes) wiring.Vias.Add((RoutedVia)s.Source);
             Shape(wiring);
             return (route, wiring);

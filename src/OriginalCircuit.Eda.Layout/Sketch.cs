@@ -100,6 +100,7 @@ internal sealed class Sketch
     }
 
     public IEnumerable<Vertex> Vertices => _vertices.Values;
+    public bool Has(Vertex v) => _vertices.TryGetValue((v.X, v.Y), out var there) && ReferenceEquals(there, v);
     public int EdgeCount => _walls.Count;
     public Vertex Origin(int h) => _origin[h];
     public Vertex Target(int h) => _origin[h ^ 1];
@@ -484,6 +485,73 @@ internal sealed class Sketch
         last.Next = band.Last;
         if (gaps.Count == 0 && from is not null && to is not null) LayAlong(band, from, to);
         return band;
+    }
+
+    // Lays a band that is on the board already, given where along each edge it crosses; the others there have told theirs before.
+    public void Lay(Band band, Vertex from, Vertex to, IReadOnlyList<(int Edge, double At)> crossings, Dictionary<Node, double> places)
+    {
+        band.First = new Node { Band = band, Vertex = from };
+        var last = band.First;
+        foreach (var (edge, at) in crossings)
+        {
+            var node = new Node { Band = band, Edge = edge, Prev = last };
+            last.Next = node;
+            var list = _crossings[edge] ??= [];
+            var i = list.FindIndex(n => places[n] > at);
+            list.Insert(i < 0 ? list.Count : i, node);
+            places[node] = at;
+            Stale(edge);
+            last = node;
+        }
+        band.Last = new Node { Band = band, Vertex = to, Prev = last };
+        last.Next = band.Last;
+        if (crossings.Count == 0) LayAlong(band, from, to);
+    }
+
+    // Takes the slack out of a band: where it goes over an edge and straight back.
+    public void Tighten(Band band)
+    {
+        for (var again = true; again;)
+        {
+            again = false;
+            for (var n = band.First.Next; n is { Edge: >= 0 }; n = n.Next)
+            {
+                var before = _crossings[n.Edge]!.Count;
+                var edge = n.Edge;
+                Tighten(n);
+                if (_crossings[edge]!.Count == before) continue;
+                again = true;
+                break;
+            }
+        }
+    }
+
+    // The edges a line of points crosses from one point of the map to another, and where along each; null when it does not lie
+    // on the map as it should.
+    public List<(int Edge, double At)>? Trace(IReadOnlyList<Vertex> line)
+    {
+        var way = new List<(int, double)>();
+        // Points on the line count as left of it, everywhere alike.
+        bool Left(Vertex a, Vertex b, Vertex p) => Side(a, b, p) >= 0;
+        var h = Around(line[0]).Where(IsFace).FirstOrDefault(s => !Left(line[0], line[1], Target(s)) && Left(line[0], line[1], Apex(s)), -1);
+        if (h < 0) return null;
+        for (var i = 0; i + 1 < line.Count; i++)
+        {
+            Vertex a = line[i], b = line[i + 1];
+            for (var steps = 0; ; steps++)
+            {
+                if (steps > 100_000) return null;
+                int[] sides = [h, _next[h], _next[_next[h]]];
+                if (sides.Any(s => ReferenceEquals(_origin[s], b))) { if (i + 2 == line.Count) return way; }
+                if (sides.All(s => Side(_origin[s], _origin[s ^ 1], b) >= 0)) break;
+                var over = sides.FirstOrDefault(s => Side(_origin[s], _origin[s ^ 1], b) < 0 && !Left(a, b, _origin[s]) && Left(a, b, _origin[s ^ 1]), -1);
+                if (over < 0 || !IsFace(over ^ 1)) return null;
+                double p = Side(a, b, _origin[over & ~1]), q = Side(a, b, _origin[over | 1]);
+                way.Add((over >> 1, p / (p - q)));
+                h = over ^ 1;
+            }
+        }
+        return null;
     }
 
     public void Remove(Band band)
