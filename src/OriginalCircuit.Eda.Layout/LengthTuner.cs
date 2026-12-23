@@ -37,6 +37,9 @@ public sealed record TuningOptions
 
     /// <summary>The tracks that may be changed; null for all that belong to no component.</summary>
     public Func<IPcbTrack, bool>? MayChange { get; init; }
+
+    // The nets and pairs that have the choice of room before others. Of the rest, what is shortest goes first.
+    internal IReadOnlyList<string> First { get; init; } = [];
 }
 
 /// <summary>How a net or a pair came out of tuning. Lengths are in millimetres, or picoseconds when delays were matched.</summary>
@@ -136,6 +139,32 @@ public sealed class LengthTuner
         _saved = _options.Corners == MeanderCorners.Rounded ? 2 - Math.PI / 2 : 2 - Math.Sqrt(2);
     }
 
+    /// <summary>
+    /// Lengthens whatever a matched length rule finds too short. Where that leaves some without room, it is done over with those going
+    /// first, and the best of it is what counts.
+    /// </summary>
+    /// <param name="board">The board.</param>
+    /// <param name="options">How to lengthen tracks; null for the defaults.</param>
+    /// <returns>The changes, and what could not be matched.</returns>
+    public static TuningResult MatchToRules(IPcbDocument board, TuningOptions? options = null)
+    {
+        options ??= new TuningOptions();
+        TuningResult? best = null;
+        static (int, double) Short(TuningResult r) => (r.Lengths.Count(l => l.Reason is not null), r.Lengths.Where(l => l.Reason is not null).Sum(l => Math.Abs(l.Target - l.After)));
+        for (var round = 0; round < Rounds; round++)
+        {
+            var result = new LengthTuner(board, options).TuneToRules();
+            if (best is null || Short(result).CompareTo(Short(best)) < 0) best = result;
+            var wanting = result.Lengths.Where(l => l.Reason is not null && l.After > l.Before).OrderByDescending(l => l.Target - l.After).Select(l => l.Name).ToList();
+            var first = wanting.Concat(options.First.Except(wanting, StringComparer.OrdinalIgnoreCase)).ToList();
+            if (wanting.Count == 0 || first.SequenceEqual(options.First)) break;
+            options = options with { First = first };
+        }
+        return best!;
+    }
+
+    private const int Rounds = 5;
+
     /// <summary>Lengthens whatever a matched length rule finds too short.</summary>
     /// <returns>The changes, and what could not be matched.</returns>
     public TuningResult TuneToRules()
@@ -218,7 +247,13 @@ public sealed class LengthTuner
         // What matches already is left alone, unless only just: another program may measure it a little differently.
         bool Matches(string n) => target - Now(n, byDelay) <= tolerance * 0.9;
         var aim = target - tolerance / 2;      // no more copper than it takes, and well within what is allowed
-        var left = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // What needs the most has the choice of room.
+        int Turn(string n)
+        {
+            var at = _options.First.ToList().FindIndex(f => string.Equals(f, n, StringComparison.OrdinalIgnoreCase));
+            return at < 0 ? int.MaxValue : at;
+        }
+        var left = names.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(Turn).ThenBy(n => Now(n, byDelay)).ToList();
         while (left.Count > 0)
         {
             var name = left[0];
@@ -346,8 +381,6 @@ public sealed class LengthTuner
     // What a bump of a height adds to each strand, with corners cut by no more than `cut`.
     private double Gain(double height, double cut) => 2 * height - 4 * Math.Min(cut, height / 2) * _saved;
 
-    private double HeightFor(double gain, double cut) => gain <= Gain(2 * cut, cut) ? gain / (2 - 2 * _saved) : (gain + 4 * cut * _saved) / 2;
-
     // Puts bumps along a run until it is as much longer as asked, or has room for no more. Returns what each strand gained, in
     // the unit asked for.
     private double Meander(IReadOnlyList<Strand> strands, Pt origin, Pt u, double half, double need, bool byDelay, double most, out bool capped)
@@ -378,11 +411,14 @@ public sealed class LengthTuner
         Pt At(double along, double across) => origin + u * along + left * across;
         var own = strands.Select(s => s.Piece.Shape).ToHashSet<object>(ReferenceEqualityComparer.Instance);
         var bumps = new List<Bump>();
-        double total = 0;
-        for (var t = from; t + pitch <= to && total < asked;)
+        // Whether one follows on the one before from the other side of the track: the leg between them goes straight through.
+        bool Follows(int i) => i > 0 && i < bumps.Count && bumps[i].Way == -bumps[i - 1].Way && bumps[i].At - bumps[i - 1].At < 1.5 * pitch;
+        double Total() => bumps.Select((b, i) => Gain(b.Height, cut) + (Follows(i) ? (Math.Min(cut, b.Height / 2) + Math.Min(cut, bumps[i - 1].Height / 2)) * _saved : 0)).Sum();
+        for (var t = from; t + pitch <= to && Total() < asked;)
         {
             var best = default(Bump);
-            foreach (var way in new[] { 1, -1 })
+            var follows = bumps.Count > 0 && t - bumps[^1].At < 1.5 * pitch;
+            foreach (var way in follows ? [-bumps[^1].Way] : new[] { 1, -1 })
                 for (var step = 12; step >= 1; step--)
                 {
                     var height = leastWorth + (most - leastWorth) * (step - 1) / 11;
@@ -391,33 +427,52 @@ public sealed class LengthTuner
                     best = new Bump(t, way, height);
                     break;
                 }
-            if (best.Way == 0) { t += pitch / 4; continue; }
+            if (best.Way == 0) { t = follows ? bumps[^1].At + 2 * pitch : t + pitch / 4; continue; }
             bumps.Add(best);
-            total += Gain(best.Height, cut);
-            t += 2 * pitch;
+            t += pitch;
         }
         if (bumps.Count == 0) return 0;
 
         // Take back what is too much, from the last bump first.
-        var tooMuch = total - asked;
-        var leastGain = Gain(leastHeight, cut);
-        for (var i = bumps.Count - 1; i >= 0 && tooMuch > 0; i--)
+        if (Total() > asked)
         {
-            var gain = Gain(bumps[i].Height, cut);
-            var next = Math.Max(leastGain, gain - tooMuch);
-            tooMuch -= gain - next;
-            bumps[i] = bumps[i] with { Height = HeightFor(next, cut) };
+            // Where all of them at their lowest are too much still, one can be done without; at worst it stays a little short.
+            var all = bumps.ToList();
+            for (var without = -1; !Lower() && without < all.Count - 1;)
+            {
+                do
+                {
+                    without++;
+                    bumps.Clear();
+                    bumps.AddRange(all.Where((_, i) => i != without));
+                } while (Total() < asked && without < all.Count - 1);
+            }
+            bumps.RemoveAll(b => b.Height <= 1);
         }
-        if (tooMuch > 1)
-        {
-            bumps.RemoveAt(bumps.Count - 1);
-            if (bumps.Count == 0) return 0;
-        }
-        bumps.RemoveAll(b => b.Height < 1);
-        var made = bumps.Sum(b => Gain(b.Height, cut)) / LayoutBoard.Millimetre;
+        if (bumps.Count == 0) return 0;
+        var made = Total() / LayoutBoard.Millimetre;
 
         foreach (var s in strands) Replace(s);
         return made * (byDelay ? perMm : 1);
+
+        bool Lower()
+        {
+            for (var i = bumps.Count - 1; i >= 0 && Total() > asked; i--)
+            {
+                // One that shares a leg with another has to be there for that.
+                var (low, high) = (Follows(i) || Follows(i + 1) ? leastWorth : Math.Max(leastHeight, 1), bumps[i].Height);
+                bumps[i] = bumps[i] with { Height = low };
+                if (Total() > asked) continue;
+                for (var k = 0; k < 40; k++)
+                {
+                    var middle = (low + high) / 2;
+                    bumps[i] = bumps[i] with { Height = middle };
+                    if (Total() > asked) high = middle; else low = middle;
+                }
+                bumps[i] = bumps[i] with { Height = low };
+            }
+            return Total() <= asked + 1;
+        }
 
         // The corners of a bump as a strand goes round it: farther out on the outside of a turn.
         (double Along, double Across)[] Corners(Strand s, double t, int way, double height)
@@ -468,13 +523,15 @@ public sealed class LengthTuner
             _board.Index.Remove(piece.Shape);
             if (piece.Original is { } track) _taken.Add(track);
             var here = At(s.From, s.Offset);
-            foreach (var b in bumps)
+            for (var n = 0; n < bumps.Count; n++)
             {
+                var b = bumps[n];
                 var c = Corners(s, b.At, b.Way, b.Height);
                 var size = Math.Min(cut, b.Height / 2);
                 // It turns towards the bump, back along the track, down and back again.
                 foreach (var (corner, i) in c.Select((p, i) => (p, i)))
                 {
+                    if (i == 0 && Follows(n) || i == 3 && Follows(n + 1)) continue;
                     var turn = i is 0 or 3 ? b.Way : -b.Way;      // 1 to the left
                     Pt into = i switch { 1 => left * b.Way, 3 => left * -b.Way, _ => u }, on = i switch { 0 => left * b.Way, 2 => left * -b.Way, _ => u };
                     var at = At(corner.Along, corner.Across);
@@ -487,7 +544,7 @@ public sealed class LengthTuner
                 }
             }
             Straight(here, At(s.To, s.Offset));
-            var length = bumps.Sum(b => Gain(b.Height, cut)) / LayoutBoard.Millimetre;
+            var length = made;
             var (was, delay) = _added.GetValueOrDefault(piece.Net);
             _added[piece.Net] = (was + length, delay + length * _lengths.DelayOf(piece.Net, layer, piece.Width).PerMm);
 

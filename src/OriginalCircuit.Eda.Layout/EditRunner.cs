@@ -479,12 +479,12 @@ internal sealed class EditRunner
     {
         var options = new TuningOptions { Gap = a.MmOr("gap"), Corners = a.Choice("corners", MeanderCorners.Chamfered) };
         if (a.Has("amplitude")) options = options with { MaxAmplitude = a.Mm("amplitude") };
-        var tuner = new LengthTuner(_board, options);
         TuningResult result;
         var unit = "";
-        if (!a.Has("nets") && !a.Has("pairs")) result = tuner.TuneToRules();
+        if (!a.Has("nets") && !a.Has("pairs")) result = LengthTuner.MatchToRules(_board, options);
         else
         {
+            var tuner = new LengthTuner(_board, options);
             var names = (a.Has("nets") ? a.Nets("nets") : []).Concat(a.Has("pairs") ? a.Names("pairs").SelectMany(p => _board.DifferentialPairs.Select(d => d.Name).Where(d => EditArguments.Like(d, p)).ToList() is { Count: > 0 } some ? some : throw new EditException($"the board has no pair {p}")) : []).ToList();
             if (a.Has("tolerance") == a.Has("delay")) throw new EditException("it needs either \"tolerance\" in millimetres or \"delay\" in picoseconds");
             result = a.Has("delay") ? tuner.MatchDelays(names, a.Number("delay"), a.NumberOr("target")) : tuner.MatchLengths(names, a.Mm("tolerance"), a.MmOr("target"));

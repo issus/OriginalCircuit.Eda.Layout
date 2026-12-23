@@ -8,7 +8,7 @@ public sealed record FinishOptions
     /// <summary>Whether to put ground vias beside fast signals that change to a layer with another reference (see <see cref="ViaStitcher.ReturnVias"/>).</summary>
     public bool ReturnVias { get; init; } = true;
 
-    /// <summary>Whether to bring nets and pairs to the lengths that matched length rules ask for (see <see cref="LengthTuner.TuneToRules"/>).</summary>
+    /// <summary>Whether to bring nets and pairs to the lengths that matched length rules ask for (see <see cref="LengthTuner.MatchToRules"/>).</summary>
     public bool MatchLengths { get; init; } = true;
 
     /// <summary>The nets to do it for; null for all.</summary>
@@ -55,7 +55,7 @@ public static class RoutingFinish
         }
         if (options.MatchLengths)
         {
-            var result = new LengthTuner(board, new TuningOptions { MayChange = options.MayChange }).TuneToRules();
+            var result = LengthTuner.MatchToRules(board, new TuningOptions { MayChange = options.MayChange });
             lengths = result.Lengths;
             if (result.Removed.Count > 0)
             {

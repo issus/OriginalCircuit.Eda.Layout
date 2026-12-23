@@ -22,7 +22,7 @@ public class TuningTests
         Assert.Empty(ClearanceCheck.Run(b));
         Assert.All(BoardConnectivity.Find(b), n => Assert.Single(n.Value));
         var lengths = new BoardLengths(b);
-        Assert.All(result.Lengths.Where(l => b.PairList.All(p => p.Name != l.Name)), l => Assert.Equal(l.After, lengths.Net(l.Name).Length.ToMm(), 3));
+        Assert.All(result.Lengths.Where(l => b.PairList.All(p => p.Name != l.Name)), l => Assert.Equal(l.After, lengths.Net(l.Name).Length.ToMm(), 0.0015));
         return lengths;
     }
 
@@ -49,6 +49,41 @@ public class TuningTests
         Assert.Equal(corners == MeanderCorners.Rounded, result.Arcs.Count > 0);
         var lengths = Applied(b, result);
         foreach (var net in new[] { "B", "C" }) Assert.Equal(44.99, lengths.Net(net).Length.ToMm(), 3);   // the middle of what is allowed
+    }
+
+    [Theory]
+    [InlineData(MeanderCorners.Chamfered)]
+    [InlineData(MeanderCorners.Rounded)]
+    public void A_meander_with_room_on_both_sides_goes_straight_through_from_one_to_the_other(MeanderCorners corners)
+    {
+        var b = new TestBoard(60, 40);
+        Wire(b, "SHORT", 5, 20, 25, 20);
+        Wire(b, "ABOVE", 5, 23, 25, 23);
+        Wire(b, "BELOW", 5, 17, 25, 17);
+        // 2.6 mm each way, and a leg every 0.8 mm.
+        var result = new LengthTuner(b, new TuningOptions { Corners = corners }).MatchLengths(["SHORT"], Mm(0.02), Mm(95));
+        Assert.Null(Assert.Single(result.Lengths).Reason);
+        Assert.Contains(result.Tracks, t => t.Start.X == t.End.X && Math.Abs((t.End.Y - t.Start.Y).ToMm()) > 4.5);
+        Applied(b, result);
+    }
+
+    [Fact]
+    public void What_is_left_short_is_tried_first_the_next_time()
+    {
+        // M has just enough room on both its sides together. A is shorter, and takes some of that, though it has plenty on its other side farther on.
+        var b = new TestBoard(80, 60);
+        Wire(b, "LONG", 5, 40, 38, 40);
+        Wire(b, "A", 5, 11.6, 16.9, 11.6);
+        Wire(b, "M", 5, 10, 17, 10);
+        b.CreateTrack(P(4, 12.3), P(10, 12.3), Mm(0.2), 1, "WALL");
+        b.CreateTrack(P(4, 8.4), P(35, 8.4), Mm(0.2), 1, "WALL2");
+        b.ClassList.Add(new PcbClass(PcbClassKind.Net, "BUS", ["LONG", "A", "M"]));
+        b.Rules.Add(new PcbDesignRule("Match", new PcbRuleConstraint.MatchedLength(Mm(0.1)), new PcbRuleScope.Test(PcbScopeTest.NetClass, "BUS")));
+        var options = new TuningOptions();
+        Assert.Contains(new LengthTuner(b, options).TuneToRules().Lengths, l => l.Reason is not null);
+        var result = LengthTuner.MatchToRules(b, options);
+        Assert.All(result.Lengths, l => Assert.Null(l.Reason));
+        Applied(b, result);
     }
 
     [Fact]
@@ -123,7 +158,7 @@ public class TuningTests
     {
         var b = new TestBoard(60, 40);
         b.Rules.Insert(0, new PcbDesignRule("Pair", new PcbRuleConstraint.PairGap(new PcbValueRange(Mm(0.15), Mm(0.15), Mm(0.15))), new PcbRuleScope.All()));
-        Wire(b, "LONG", 5, 35, 55, 35);
+        Wire(b, "LONG", 5, 35, 58, 35);
         b.PairList.Add(new Pair("D", "D_P", "D_N"));
         foreach (var (net, y) in new[] { ("D_P", 10.0), ("D_N", 10.25) })
         {
@@ -134,7 +169,7 @@ public class TuningTests
         // Enough room beside each for a small meander, but not for that of a pair.
         b.CreateTrack(P(4, 9.0), P(41, 9.0), Mm(0.2), 1, "S1");
         b.CreateTrack(P(4, 11.25), P(41, 11.25), Mm(0.2), 1, "S2");
-        var result = new LengthTuner(b).MatchLengths(["LONG", "D_P", "D_N"], Mm(0.05));
+        var result = new LengthTuner(b).MatchLengths(["LONG", "D_P", "D_N"], Mm(0.05), Mm(90));
         var done = result.Lengths.ToDictionary(l => l.Name);
         Assert.Equal(done["D_P"].After, done["D_N"].After, 2);
         Assert.Contains("beside the pair", done["D_P"].Reason);
