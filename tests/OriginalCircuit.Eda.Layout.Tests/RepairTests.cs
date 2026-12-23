@@ -31,6 +31,22 @@ public class RepairTests
         Assert.Empty(ClearanceCheck.Run(b));
     }
 
+    [Fact]
+    public void A_track_that_ends_beside_a_vias_centre_is_led_on_to_it_once()
+    {
+        var b = new TestBoard(40, 40);
+        b.CreateVia(P(10, 10), Mm(0.6), Mm(0.3), 1, 2, "A");
+        var beside = Track(b, "A", 5, 10, 9.9, 10);
+        Track(b, "A", 10, 10, 15, 10);                          // ends at the centre
+        Track(b, "A", 5, 11, 9.5, 11);                          // ends beside the via
+        Track(b, "B", 10.05, 5, 10.05, 9);                      // another net's
+        Assert.Empty(RoutingRepair.EndAtCentres(b, t => t.NetName == "B"));
+        var added = Assert.Single(RoutingRepair.EndAtCentres(b));
+        Assert.Equal((beside.End, P(10, 10), beside.Width, "A"), (added.Start, added.End, added.Width, added.NetName));
+        Assert.Empty(RoutingRepair.EndAtCentres(b));
+        Assert.Equal(5, b.TrackList.Count);
+    }
+
     [Theory]
     [InlineData(true, 0)]
     [InlineData(false, 1)]

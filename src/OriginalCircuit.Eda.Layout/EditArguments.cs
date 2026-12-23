@@ -160,6 +160,15 @@ internal sealed class EditArguments(JsonElement json, IPcbDocument board)
         return found?.Id ?? throw new EditException($"\"{name}\": there is no copper layer {v}; there are {string.Join(", ", copper.Select(l => $"{l.Name} ({l.Id})"))}");
     }
 
+    // An object of layers and what each is for, such as {"L2": "ground", "L3": "power"}.
+    public IReadOnlyDictionary<int, LayerUse> LayerUses(string name)
+    {
+        var inner = Inner(name);
+        var uses = new Dictionary<int, LayerUse>();
+        foreach (var field in inner.FieldNames) uses[LayerOf(JsonSerializer.SerializeToElement<object>(int.TryParse(field, out var id) ? id : field), name)] = inner.Choice(field, LayerUse.Signal);
+        return uses;
+    }
+
     public IReadOnlyList<int> Layers(string name) => Get(name) is { ValueKind: JsonValueKind.Array } list ? list.EnumerateArray().Select(l => LayerOf(l, name)).Distinct().ToList() : [Layer(name)];
 
     public static bool Like(string text, string pattern)

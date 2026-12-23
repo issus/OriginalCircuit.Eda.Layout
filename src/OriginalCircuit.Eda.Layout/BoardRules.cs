@@ -356,6 +356,17 @@ public sealed partial class BoardRules
     /// <summary>The least copper round a net's via holes; null when no rule says.</summary>
     internal Coord? AnnularRing(string net) => First<PcbRuleConstraint.AnnularRing>(new Subject(PcbScopeTest.Via, net, 0))?.Width;
 
+    // The size to give a net's vias: what its rule prefers, with as much copper round the hole as another asks for.
+    internal (Coord Diameter, Coord Hole) ViaToUse(string net, Coord? usualDiameter = null, Coord? usualHole = null)
+    {
+        var rule = ViaSize(net);
+        var (diameter, hole) = (rule?.Diameter.Preferred ?? usualDiameter ?? Coord.FromMm(0.6), rule?.Hole.Preferred ?? usualHole ?? Coord.FromMm(0.3));
+        if (AnnularRing(net) is not { } ring || hole + ring * 2 <= diameter) return (diameter, hole);
+        // The smallest hole, and more copper if that is not enough.
+        hole = rule?.Hole.Min ?? hole;
+        return (Coord.Max(diameter, hole + ring * 2), hole);
+    }
+
     // The rules that are in force.
     internal IReadOnlyList<PcbDesignRule> InForce => _rules;
 

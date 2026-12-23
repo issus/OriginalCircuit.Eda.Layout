@@ -1,5 +1,7 @@
 using OriginalCircuit.Altium;
+using OriginalCircuit.Altium.Connectivity;
 using OriginalCircuit.Altium.Models.Pcb;
+using OriginalCircuit.Altium.Serialization.Readers;
 using OriginalCircuit.Eda.Models.Pcb;
 
 namespace OriginalCircuit.Eda.Layout.Cli;
@@ -13,6 +15,21 @@ internal sealed class BoardFile
     public Action<IReadOnlyList<IPcbZone>> Pour { get; }
     public Func<string, Task> Save { get; }
     public IReadOnlyList<string> Problems { get; }
+
+    // What a design's schematics tell, from its project.
+    public static async Task<DesignIntent> Intent(string project)
+    {
+        if (!File.Exists(project)) throw new FileNotFoundException($"There is no file {project}");
+        if (!Path.GetExtension(project).Equals(".prjpcb", StringComparison.OrdinalIgnoreCase)) throw new UsageException($"{Path.GetExtension(project)} projects cannot be opened: it opens .PrjPcb");
+        try
+        {
+            return DesignIntent.Read(await ProjectNetlistBuilder.BuildAsync(await new PrjPcbReader().ReadAsync(project)));
+        }
+        catch (AltiumFileException e)
+        {
+            throw new IOException($"{project} cannot be read: {e.Message}", e);
+        }
+    }
 
     public static async Task<BoardFile> Open(string path)
     {

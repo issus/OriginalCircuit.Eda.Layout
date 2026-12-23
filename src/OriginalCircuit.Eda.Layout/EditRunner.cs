@@ -12,7 +12,11 @@ internal sealed class EditRunner
 
     private readonly IPcbDocument _board;
     private readonly Action<IReadOnlyList<IPcbZone>>? _pour;
+    private readonly DesignIntent? _intent;
+    private readonly IReadOnlyDictionary<string, double> _amperes;
+    private readonly IReadOnlyDictionary<int, LayerUse>? _uses;
     private readonly CancellationToken _cancellation;
+    private IReadOnlyList<RoutingArea> _keepOff = [];       // where the power copper wants no other tracks
     private readonly HashSet<object> _fixed;        // copper that belongs to parts and pours: no edit is about it
     private readonly List<PcbLayerInfo> _copper;
     private Dictionary<object, (CoordRect Box, int Layer, string Key)> _poured;   // the copper as it was at the last pour
@@ -23,9 +27,9 @@ internal sealed class EditRunner
     private BoardPlacement? _placement;
     private Probe? _probe;
 
-    public EditRunner(IPcbDocument board, Action<IReadOnlyList<IPcbZone>>? pour, CancellationToken cancellation)
+    public EditRunner(IPcbDocument board, Action<IReadOnlyList<IPcbZone>>? pour, DesignIntent? intent, IReadOnlyDictionary<string, double> amperes, IReadOnlyDictionary<int, LayerUse>? uses, CancellationToken cancellation)
     {
-        (_board, _pour, _cancellation) = (board, pour, cancellation);
+        (_board, _pour, _intent, _amperes, _uses, _cancellation) = (board, pour, intent, amperes, uses, cancellation);
         _fixed = board.GetCopper().Where(c => c.Component is not null || c.Zone is not null).Select(c => c.Source).ToHashSet<object>(ReferenceEqualityComparer.Instance);
         _copper = board.Layers.Where(l => l.IsCopper).ToList();
         (_poured, _zones) = (Copper(), Zones());
@@ -106,6 +110,22 @@ internal sealed class EditRunner
         return $"{parts.Count} parts and {went.Count} tracks and vias by ({x.ToMm().ToString("0.###", CultureInfo.InvariantCulture)}, {y.ToMm().ToString("0.###", CultureInfo.InvariantCulture)}) mm" + (turn == 0 ? "" : $", turned by {turn.ToString("0.##", CultureInfo.InvariantCulture)}°");
     }
 
+    public string Place(EditArguments a)
+    {
+        var only = a.Has("parts") ? a.Parts("parts").ToHashSet<object>(ReferenceEqualityComparer.Instance) : null;
+        var usual = new PlacementOptions();
+        var plan = PlacementPlan.Make(_board, usual with
+        {
+            Intent = _intent, Routing = new RoutingOptions { LayerUses = _uses }, MayMove = only is null ? null : only.Contains, Within = a.MmOr("within") ?? usual.Within, Far = a.MmOr("far") ?? usual.Far, LeastGain = a.MmOr("leastGain") ?? usual.LeastGain,
+            Turn = a.Flag("turn", true), Swap = a.Flag("swap", true), Blocks = a.Flag("blocks", true), TimeLimit = a.NumberOr("seconds") is { } s ? TimeSpan.FromSeconds(s) : usual.TimeLimit,
+        });
+        foreach (var m in plan.Moves) Notes.Add($"{m}; {At(m.From.Location)} at {F(m.From.Rotation)}° -> {At(m.To.Location)} at {F(m.To.Rotation)}°");
+        if (_intent is null) Notes.Add("No schematics were given, so which pins a small part is for is a guess, and none was moved far");
+        plan.Apply(_board);
+        Changed();
+        return plan.Moves.Count == 0 ? "no part has a better place" : $"{plan.Moves.Count} parts moved; the routing planned comes to {F(Math.Round(plan.After.Length.ToMm()))} mm with {plan.After.Vias} vias, and came to {F(Math.Round(plan.Before.Length.ToMm()))} with {plan.Before.Vias}";
+    }
+
     public string CopyChannel(EditArguments a)
     {
         var (set, from) = a.Channel(a.Text("from"));
@@ -166,9 +186,9 @@ internal sealed class EditRunner
     {
         var (at, pad) = a.Place("at");
         var net = a.Has("net") ? a.Net("net") : pad?.NetName ?? throw new EditException("it needs \"net\"");
-        var size = Room.Rules.ViaSize(net);
-        var diameter = a.MmOr("diameter") ?? size?.Diameter.Preferred ?? throw new EditException($"the rules give {net} no via: say \"diameter\" and \"hole\"");
-        var hole = a.MmOr("hole") ?? size?.Hole.Preferred ?? throw new EditException("it needs \"hole\"");
+        (Coord Diameter, Coord Hole)? size = Room.Rules.ViaSize(net) is null ? null : Room.Rules.ViaToUse(net);
+        var diameter = a.MmOr("diameter") ?? size?.Diameter ?? throw new EditException($"the rules give {net} no via: say \"diameter\" and \"hole\"");
+        var hole = a.MmOr("hole") ?? size?.Hole ?? throw new EditException("it needs \"hole\"");
         at = Fitting(at, a.MmOr("fit"), p => Room.Via(p, diameter, hole, net), "the via");
         var via = _board.CreateVia(at, diameter, hole, _copper[0].Id, _copper[^1].Id, net);
         Room.Put(via);
@@ -302,6 +322,18 @@ internal sealed class EditRunner
         return !a.Flag("route", true) || plan.Nets.Count == 0 ? taken : $"{taken}; {Routed(new RoutingOptions { Nets = plan.Nets }, 10)}";
     }
 
+    public string Unroute(EditArguments a) => $"took up {Tally(TakeRouting(a.Has("nets") ? a.Nets("nets") : null))}";
+
+    // Takes up what routing there is, of some nets or all. The vias under large pads are for the heat, and belong to the part.
+    private List<object> TakeRouting(IEnumerable<string>? nets)
+    {
+        var names = nets?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var isRouting = PlacementPlan.IsRouting(_board);
+        var old = _board.Tracks.Cast<object>().Concat(_board.Arcs).Concat(_board.Vias).Where(o => NetOf(o) is { } net && names?.Contains(net) != false && !_fixed.Contains(o) && isRouting(o)).ToList();
+        Take(old);
+        return old;
+    }
+
     public string Route(EditArguments a) => Route(a, null);
 
     public string Bus(EditArguments a)
@@ -319,24 +351,69 @@ internal sealed class EditRunner
         if (a.Flag("replace", false))
         {
             if (nets is null) throw new EditException("\"replace\" needs \"nets\"");
-            var names = nets.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var old = _board.Tracks.Where(t => t.NetName is { } n && names.Contains(n)).Cast<object>().Concat(_board.Arcs.Where(t => t.NetName is { } n && names.Contains(n))).Concat(_board.Vias.Where(t => t.NetName is { } n && names.Contains(n))).Where(o => !_fixed.Contains(o)).ToList();
-            Take(old);
-            Notes.Add($"took up {Tally(old)} first");
+            Notes.Add($"took up {Tally(TakeRouting(nets))} first");
         }
         var options = new RoutingOptions
         {
             Nets = nets, Layers = a.Has("layers") ? a.Layers("layers") : null, MakeWay = a.Flag("makeWay", false), Grid = a.Has("grid") ? a.Mm("grid") : null, Buses = bus is null ? [] : [bus],
-            TimeLimit = a.NumberOr("seconds") is { } s ? TimeSpan.FromSeconds(s) : null,
+            TimeLimit = a.NumberOr("seconds") is { } s ? TimeSpan.FromSeconds(s) : null, ViaInPad = a.Choice("viaInPad", ViaInPad.LastResort),
         };
         if (a.Has("viaCost")) options = options with { ViaCost = a.Mm("viaCost") };
-        return Routed(options, (int)(a.NumberOr("rounds") ?? 10));
+        if (a.Has("supplyWidth")) options = options with { SupplyWidth = a.Mm("supplyWidth") };
+        var routed = Routed(options, (int)(a.NumberOr("rounds") ?? 10));
+        return a.Flag("finish", false) ? $"{routed}; {Finished(new FinishOptions { Nets = nets })}" : routed;
+    }
+
+    public string Finish(EditArguments a) => Finished(new FinishOptions { Nets = a.Has("nets") ? a.Nets("nets") : null, ReturnVias = a.Flag("returnVias", true), MatchLengths = a.Flag("lengths", true) });
+
+    private string Finished(FinishOptions options)
+    {
+        var result = RoutingFinish.Run(_board, () => PourTouched(), options);
+        Changed();
+        foreach (var r in result.Refused) Notes.Add($"no ground via at {At(r.Location)}: {r.Reason}");
+        foreach (var n in result.Lengths.Where(n => n.Reason is not null)) Notes.Add($"{n.Name}: {F(n.Before)} -> {F(n.After)}, wanted {F(n.Target)}: {n.Reason}");
+        return $"{result.ReturnVias.Count} return vias, {result.Refused.Count} without room; {result.Lengths.Count(n => n.Reason is null)} of {result.Lengths.Count} brought to length";
+    }
+
+    public string Power(EditArguments a)
+    {
+        var only = a.Has("nets") ? a.Nets("nets").ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+        var rules = new BoardRules(_board);
+        var gone = !a.Flag("replace", false) ? [] : _board.Zones.Where(z => z.NetName is { } n && (only?.Contains(n) ?? rules.RoleOf(n) is NetRole.Ground or NetRole.Power)).ToList();
+        foreach (var zone in gone)
+        {
+            Forget(zone);
+            _board.RemoveZone(zone);
+        }
+        var usual = new PowerPlanOptions();
+        var plan = PowerPlan.Make(_board, usual with
+        {
+            Intent = _intent, LayerUses = _uses, Nets = only is null ? null : only.Contains, Width = a.MmOr("width") ?? usual.Width, Flood = a.Flag("flood", true), Amperes = n => _amperes.TryGetValue(n, out var amperes) ? amperes : null,
+        });
+        plan.Apply(_board);
+        _keepOff = plan.KeepOff;
+        Changed();
+        foreach (var g in plan.Areas.GroupBy(p => (p.Layer, p.Use))) Notes.Add($"{g.Key.Use} on {Name(g.Key.Layer)}: {string.Join(", ", g.OrderByDescending(p => p.Size).Select(p => $"{p.NetName} {p.Size:0} mm²"))}");
+        foreach (var g in plan.Gaps) Notes.Add($"{g.NetName}'s area on {Name(g.Layer)} does not reach {g.At.Count} pads, such as at {At(g.At[0])}: they are left to tracks");
+        if (_copper.Count > 2 && !LayerUses.Read(_board, _uses).Values.Contains(LayerUse.Ground))
+            Notes.Add($"No layer is given to ground, by its name or by what is on it. The list can say so with \"layerUses\"; usual from the top down is {string.Join(", ", LayerUses.Suggest(_copper.Count).Select(u => char.ToLowerInvariant(u.ToString()[0]) + u.ToString()[1..]))}");
+        if (_intent is null) Notes.Add("No schematics were given, so the loops of converters got no areas");
+        return $"{plan.Areas.Count} areas{(gone.Count == 0 ? "" : $" in place of {gone.Count} zones")}, {plan.Vias.Count} vias between them, {plan.Gaps.Count} not whole";
+    }
+
+    // The vias in surface pads that would draw their solder away; those under large pads lead heat, and boards are made for that.
+    private int InPads()
+    {
+        var pads = _board.Pads.Where(p => p.HoleSize == Coord.Zero && p.NetName is not null && Coord.Min(p.Size.X, p.Size.Y) < Coord.FromMm(1.5)).ToLookup(p => p.NetName!, StringComparer.OrdinalIgnoreCase);
+        return _board.Vias.Count(v => v.NetName is { } net && pads[net].Any(p => p.Bounds is var b && v.Location.X > b.Min.X && v.Location.X < b.Max.X && v.Location.Y > b.Min.Y && v.Location.Y < b.Max.Y));
     }
 
     private string Routed(RoutingOptions options, int rounds)
     {
-        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options, rounds, null, _cancellation);
+        var inPads = InPads();
+        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Areas = [.. options.Areas, .. _keepOff] }, rounds, null, _cancellation);
         Changed();
+        if (InPads() - inPads is > 0 and var more) Notes.Add($"{more} of the vias stand in surface pads: those have to be filled and capped, which the board's maker has to be told");
         if (results.Count == 0) return "nothing could be routed";
         var last = results[^1];
         foreach (var f in last.Failures) Notes.Add($"{f.NetName}: {f.From} at {At(f.At)} is not joined: {f.Reason.TrimEnd('.')}{(f.Blockers.Count > 0 ? ", behind " + string.Join(", ", f.Blockers.Take(4)) : "")}");

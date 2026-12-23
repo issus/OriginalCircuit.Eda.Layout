@@ -394,8 +394,7 @@ public sealed class PowerPlan
             .Concat(_board.ByNet[net].Where(s => s.Layer == layer && s.Kind == PcbScopeTest.SmdPad && Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) >= LargePad * LayoutBoard.Millimetre).SelectMany(s => s.Areas)).ToList()).ToList();
         if (sides.Any(s => s.Count == 0)) return;
         _probe ??= new ClearanceProbe(_board.Board);
-        var rule = _board.Rules.ViaSize(net);
-        var (diameter, hole) = (rule?.Diameter.Preferred ?? Coord.FromMm(0.6), rule?.Hole.Preferred ?? Coord.FromMm(0.3));
+        var (diameter, hole) = _board.Rules.ViaToUse(net);
         double radius = diameter.ToRaw() / 2.0, pitch = Math.Max(2 * diameter.ToRaw(), LayoutBoard.Millimetre);
         double Low(Func<Pt, double> of) => sides.Max(s => s.Min(a => a.Outer.Min(of)));
         double High(Func<Pt, double> of) => sides.Min(s => s.Max(a => a.Outer.Max(of)));

@@ -94,7 +94,7 @@ public static class FanOut
             var stitcher = new ViaStitcher(board);
             foreach (var pad in parts.SelectMany(p => p.Pads).Where(HasCopper))
             {
-                var diameter = layout.Rules.ViaSize(pad.NetName!)?.Diameter.Preferred ?? Coord.FromMm(0.6);
+                var (diameter, _) = layout.Rules.ViaToUse(pad.NetName!);
                 if (Math.Min(pad.Size.X.ToRaw(), pad.Size.Y.ToRaw()) >= options.WidePad * diameter.ToRaw() && !layout.Holes.Any(h => h.IsPlated && layout.ByNet[pad.NetName!].First(s => ReferenceEquals(s.Source, pad)) is var on
                     && Pt.Of(h.Start) is var at && at.X > on.MinX && at.X < on.MaxX && at.Y > on.MinY && at.Y < on.MaxY)) filled.AddRange(stitcher.Stitch(pad, new StitchOptions { Pitch = Coord.FromRaw(Math.Max(2 * diameter.ToRaw(), StitchPitch.ToRaw())) }).Vias);
             }
@@ -195,8 +195,7 @@ public static class FanOut
 
             string? Lead(IPcbPad pad, CopperShape shape, Pt at, string net)
             {
-                var size = layout.Rules.ViaSize(net);
-                Coord diameter = size?.Diameter.Preferred ?? Coord.FromMm(0.6), hole = size?.Hole.Preferred ?? Coord.FromMm(0.3);
+                var (diameter, hole) = layout.Rules.ViaToUse(net);
                 var rule = layout.Rules.TrackWidth(net, shape.Layer);
                 double w = shape.MaxX - shape.MinX, h = shape.MaxY - shape.MinY;
                 // No wider than the pad.

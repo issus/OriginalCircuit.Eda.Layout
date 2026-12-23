@@ -16,6 +16,9 @@ public sealed record PlanOptions
     /// <summary>The size of the squares the board is planned in; null to choose it from the tracks' width and the board's size.</summary>
     public Coord? Cell { get; init; }
 
+    /// <summary>Whether to plan all of it, as though its tracks and vias were not there, and not only what is still open.</summary>
+    public bool Afresh { get; init; }
+
     /// <summary>How many times to plan again what wants more room than there is.</summary>
     public int Rounds { get; init; } = 40;
 }
@@ -137,7 +140,7 @@ public sealed class BoardPlan
         (_capE, _capN, _useE, _useN, _oldE, _oldN) = (new float[size], new float[size], new float[size], new float[size], new float[size], new float[size]);
         _pass = [new float[size], new float[size], new float[size], new float[size]];
         (_viaRoom, _viaUse, _viaOld, _off) = (new float[_area], new float[_area], new float[_area], new bool[_area]);
-        var via = names.Select(n => rules[n].ViaDiameter?.Preferred).FirstOrDefault(d => d is not null) ?? _options.DefaultViaDiameter;
+        var via = names.FirstOrDefault(n => _rules.ViaSize(n) is not null) is { } ruled ? _rules.ViaToUse(ruled).Diameter : _options.DefaultViaDiameter;
         _viaCost = _options.ViaCost.ToRaw();
         _viaTracks = 0.5 * (via.ToRaw() + _gap) / _pitch;
         Measure();
@@ -155,7 +158,8 @@ public sealed class BoardPlan
     public static BoardPlan Make(IPcbDocument board, PlanOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(board);
-        return new BoardPlan(board, options ?? new PlanOptions(), null);
+        options ??= new PlanOptions();
+        return options.Afresh ? Make(board, new BoardPlacement(board, PlacementPlan.IsRouting(board)).AsPlaced(), options) : new BoardPlan(board, options, null);
     }
 
     internal static BoardPlan Make(IPcbDocument document, LayoutBoard board, PlanOptions options) => new(document, options, board);

@@ -36,6 +36,7 @@ public class EditTests
     [InlineData("""[{"do": "move", "part": "R1", "too": [1, 2]}]""", "Edit 1 (move) has no field \"too\"; it has part, to?")]
     [InlineData("""[{"do": "via", "net": "A"}]""", "Edit 1 (via) needs \"at\"")]
     [InlineData("""{"edits": [], "por": false}""", "\"por\" is not understood")]
+    [InlineData("""{"edits": [], "layerUses": 2}""", "\"layerUses\" is not understood")]
     public void A_list_with_a_mistake_is_refused_before_anything_is_done(string json, string why) =>
         Assert.Contains(why, Assert.Throws<EditException>(() => BoardEdits.Parse(json)).Message);
 
@@ -54,6 +55,94 @@ public class EditTests
         Assert.Equal(Verdict.Better, run.Change!.Verdict);
         Assert.Equal(2, b.TrackList.Count);
         Assert.All(b.TrackList, t => Assert.Equal(("B", Mm(0.2)), (t.NetName, t.Width)));
+    }
+
+    // A chip whose capacitor stands far off, on four layers.
+    private static (TestBoard Board, DesignIntent Intent) FarCapacitor()
+    {
+        var b = new TestBoard(60, 40, 4);
+        var chip = b.AddPart("IC1", 12, 20).WithCourtyard(-3, -3, 3, 3);
+        foreach (var (net, i) in new[] { "+3V3", "GND", "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7" }.Select((n, i) => (n, i))) b.AddPad(chip, net, i < 5 ? -2.4 : 2.4, 2 - i % 5, 0.8, 0.5);
+        Chip(b, "C1", 40, 20, "+3V3", "GND");
+        b.AddPad("A7", 50, 10);
+        b.AddPad("+3V3", 50, 14);
+        b.AddPad("GND", 50, 17);
+        var list = new TestNetlist().With("IC1").With("C1", "100 nF").Wire("*+3V3", "IC1.1 C1.1").Wire("*GND", "IC1.2 C1.2").Wire("A0", "IC1.3");
+        return (b, DesignIntent.Read(list));
+    }
+
+    [Fact]
+    public void Parts_are_placed_by_the_schematics_and_the_power_copper_laid_out_before_routing()
+    {
+        var (b, intent) = FarCapacitor();
+        void Pour(IReadOnlyList<IPcbZone> zones)
+        {
+            b.Poured.RemoveAll(s => zones.Contains(s.Zone));
+            foreach (var z in zones) b.Poured.Add(new PcbCopperShape(new object(), PcbScopeTest.Zone, z.Layers[0], z.NetName) { Areas = [new PcbCopperArea(z.Outline.Select(e => e.Start).ToList(), [])], Zone = z });
+        }
+        var run = BoardEdits.Parse("""{"layerUses": {"L2": "ground", "3": "power"}, "edits": [{"do": "place"}, {"do": "power", "flood": false}, {"do": "route", "viaInPad": "freely", "finish": true}]}""").Run(b, Pour, intent);
+        Assert.True(run.IsComplete, run.ToText());
+        Assert.Contains("1 parts moved", run.Edits[0].Message);
+        Assert.Contains(run.Edits[0].Notes, n => n.StartsWith("C1: ", StringComparison.Ordinal) && n.Contains("IC1.1"));
+        Assert.True(b.PartList.Single(p => p.Designator == "C1").Location.X.ToMm() < 18);
+        Assert.Contains(run.Edits[1].Notes, n => n.StartsWith("Ground on L2: GND", StringComparison.Ordinal));
+        Assert.Contains(run.Edits[1].Notes, n => n.StartsWith("Supply on L3: +3V3", StringComparison.Ordinal));
+        Assert.Contains("all is joined", run.Edits[2].Message);
+        Assert.Contains("return vias", run.Edits[2].Message);
+        Assert.Contains(run.Edits[2].Notes, n => n.Contains("filled and capped"));
+        Assert.Empty(ClearanceCheck.Run(b).Where(v => v.First is not IPcbZone && v.Second is not IPcbZone && !v.Description.Contains("zone")).Select(v => v.Description));     // this pour cuts nothing out
+    }
+
+    [Theory]
+    [InlineData("""{"layerUses": {"L9": "ground"}, "edits": []}""", "there is no copper layer")]
+    [InlineData("""{"layerUses": {"L2": "earth"}, "edits": []}""", "one of signal, highspeed, ground, power")]
+    public void What_a_layer_is_for_has_to_make_sense(string json, string why) => Assert.Contains(why, Assert.Throws<EditException>(() => BoardEdits.Parse(json).Run(FarCapacitor().Board)).Message);
+
+    [Fact]
+    public void Without_schematics_placing_says_that_it_guesses_and_only_named_parts_move()
+    {
+        var (b, intent) = FarCapacitor();
+        Assert.Contains(Run(b, """[{"do": "place"}]""").Edits[0].Notes, n => n.Contains("No schematics"));
+        var run = BoardEdits.Parse("""[{"do": "place", "parts": "IC1"}]""").Run(b, null, intent);
+        Assert.Equal(40, b.PartList.Single(p => p.Designator == "C1").Location.X.ToMm(), 3);
+        Assert.True(run.IsComplete);
+    }
+
+    [Fact]
+    public void Taking_up_the_routing_leaves_the_vias_that_lead_a_parts_heat()
+    {
+        var b = TwoChips();
+        b.AddPad(b.PartList[0], "GND", 0, -3, 3, 3);
+        b.CreateVia(P(10, 7), Mm(0.5), Mm(0.25), 1, 2, "GND");
+        b.CreateVia(P(15, 10), Mm(0.5), Mm(0.25), 1, 2, "B");
+        var run = Run(b, """[{"do": "unroute"}]""");
+        Assert.Contains("took up 1 tracks and 1 vias", run.Edits[0].Message);
+        Assert.Equal("GND", Assert.Single(b.ViaList).NetName);
+    }
+
+    [Fact]
+    public void Vias_have_the_copper_round_their_holes_that_a_rule_asks_for()
+    {
+        var b = TwoChips();
+        foreach (var layer in new[] { 1, 2 }) b.AddZone("C", layer, Box(24, 24, 33, 33));
+        b.Rules.Add(new PcbDesignRule("Ring", new PcbRuleConstraint.AnnularRing(Mm(0.2)), new PcbRuleScope.All()) { Priority = 9 });
+        var run = Run(b, """[{"do": "via", "at": [15, 15], "net": "A"}, {"do": "stitch", "area": [25, 25, 32, 32], "net": "C", "count": 2}, {"do": "fanOut", "parts": "R1"}]""");
+        Assert.True(run.IsComplete, run.ToText());
+        Assert.True(b.ViaList.Count >= 3, run.ToText());
+        Assert.All(b.ViaList, v => Assert.True((v.Diameter - v.HoleSize).ToMm() / 2 > 0.1999, $"{v.NetName} {v.Diameter.ToMm()} {v.HoleSize.ToMm()}"));
+    }
+
+    [Fact]
+    public void Power_copper_takes_the_place_of_zones_only_when_asked()
+    {
+        var (b, intent) = FarCapacitor();
+        b.AddZone("GND", 2, Box(1, 1, 30, 39));
+        var kept = BoardEdits.Parse("""{"edits": [{"do": "power", "flood": false}], "pour": false}""").Run(b, null, intent).Edits[0];
+        Assert.DoesNotContain("in place of", kept.Message);
+        Assert.Contains(kept.Notes, n => n.Contains("usual from the top down is signal, ground, power, signal"));
+        Assert.Contains(b.ZoneList, z => z.Outline.Max(e => e.Start.X.ToMm()) < 31 && z.NetName == "GND");
+        Assert.Contains("in place of", BoardEdits.Parse("""{"edits": [{"do": "power", "flood": false, "replace": true}], "pour": false}""").Run(b, null, intent).Edits[0].Message);
+        Assert.DoesNotContain(b.ZoneList, z => z.Outline.Max(e => e.Start.X.ToMm()) < 31 && z.NetName == "GND");
     }
 
     [Fact]

@@ -150,6 +150,40 @@ public static class RoutingRepair
             .SelectMany(n => Hanging(layout, n, s => s.Component is null && s.Zone is null && s.Source is IPcbTrack or IPcbArc or IPcbVia, new HashSet<object>(ReferenceEqualityComparer.Instance))).ToList();
     }
 
+    /// <summary>
+    /// Leads tracks that end on a via's copper, but beside its centre, on to the centre by a short piece. They are joined either way, but
+    /// what moves the via later or measures the net goes by where tracks end.
+    /// </summary>
+    /// <param name="board">The board.</param>
+    /// <param name="which">The tracks to look at; null for all.</param>
+    /// <returns>The pieces added.</returns>
+    public static IReadOnlyList<IPcbTrack> EndAtCentres(IPcbDocument board, Func<IPcbTrack, bool>? which = null)
+    {
+        ArgumentNullException.ThrowIfNull(board);
+        var vias = board.Vias.Where(v => v.NetName is not null).ToLookup(v => v.NetName!, StringComparer.OrdinalIgnoreCase);
+        var copper = board.Layers.Where(l => l.IsCopper).Select(l => l.Id).ToList();
+        var ends = board.Tracks.Where(t => t.NetName is not null).SelectMany(t => new[] { (Track: t, At: t.Start), (Track: t, At: t.End) }).ToList();
+        var there = ends.Select(e => (e.Track.Layer, e.At, Net: e.Track.NetName!.ToUpperInvariant())).ToHashSet();
+        var lines = board.Tracks.Where(t => t.NetName is not null).ToLookup(t => (t.Layer, Net: t.NetName!.ToUpperInvariant()));
+        ClearanceProbe? probe = null;
+        var added = new List<IPcbTrack>();
+        var done = new HashSet<(int, CoordPoint, string)>();
+        foreach (var (track, at) in ends.Where(e => which?.Invoke(e.Track) != false))
+        {
+            var net = track.NetName!;
+            double Off(IPcbVia v) => NetGraph.Length(Pt.Of(at), Pt.Of(v.Location));
+            var level = copper.IndexOf(track.Layer);
+            if (vias[net].Where(v => copper.IndexOf(v.StartLayer) <= level && level <= copper.IndexOf(v.EndLayer) && Off(v) < v.Diameter.ToRaw() / 2.0).MinBy(Off) is not { } via || at == via.Location) continue;
+            var key = (track.Layer, net.ToUpperInvariant());
+            // It may go there already, from here.
+            if (there.Contains((track.Layer, via.Location, key.Item2)) && lines[key].Any(t => t.Start == at && t.End == via.Location || t.End == at && t.Start == via.Location)) continue;
+            if (!done.Add((track.Layer, at, key.Item2))) continue;
+            if (Off(via) + track.Width.ToRaw() / 2.0 > via.Diameter.ToRaw() / 2.0 && (probe ??= new ClearanceProbe(board)).Track(at, via.Location, track.Width, track.Layer, net).Count > 0) continue;
+            added.Add(board.CreateTrack(at, via.Location, track.Width, track.Layer, net));
+        }
+        return added;
+    }
+
     /// <summary>Takes tracks, arcs and vias off a board.</summary>
     /// <param name="board">The board.</param>
     /// <param name="objects">The objects.</param>

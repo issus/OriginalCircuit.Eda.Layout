@@ -61,18 +61,22 @@ public sealed class BoardEdits
         new("beside", "part of way gap? lineUp? rotation? side?", "Puts a part beside another, courtyard to courtyard. \"way\": left, right, up, down. \"lineUp\": middles, lowEdges, highEdges, origins.", (r, a) => r.Beside(a)),
         new("padAt", "part pad to axis?", "Moves a part so that one of its pads is at a place, or in line with it: \"axis\" x, y or both.", (r, a) => r.PadAt(a)),
         new("moveGroup", "parts by? turn? about? copper?", "Moves parts as a block, with the tracks and vias that join only them.", (r, a) => r.MoveGroup(a)),
+        new("place", "parts? within? far? leastGain? turn? swap? blocks? seconds?", "Finds better places for parts, before routing: small parts by the pins they are drawn at, what is in the way of routing, chips turned the wrong way. \"parts\": only these. Locked parts stay, and unless named so do connectors and the like. Tracks stay behind: repair or route next.", (r, a) => r.Place(a)),
         new("copyChannel", "from to? anchor? at? parts? routing? zones?", "Lays channels out like the one named: parts, routing and local zones. \"to\": all others of its kind when left out. \"at\": {\"DRV2\": [x, y]} places a channel's anchor part.", (r, a) => r.CopyChannel(a)),
         new("track", "points layer net? width?", "Lays a track through two places or more, on the net of a pad at either end or the one named, as wide as its rule prefers.", (r, a) => r.Track(a)),
         new("via", "at net? diameter? hole? fit?", "Adds a via. \"fit\": 0.5 takes the nearest place within 0.5 mm that is clear.", (r, a) => r.Via(a)),
         new("moveVia", "at net? to? by? fit?", "Moves the via at a place. The tracks that end on it follow, and end on its centre.", (r, a) => r.MoveVia(a)),
         new("delete", "nets? area? layers? kinds? at? touching?", "Takes up tracks, arcs and vias (\"kinds\"): of nets, wholly in an area (or \"touching\" it), or the one at a place.", (r, a) => r.Delete(a)),
         new("deadEnds", "nets?", "Takes up the tracks and vias that lead nowhere. Zones that have to be are poured first, as a track may end on one.", (r, a) => r.DeadEnds(a)),
+        new("power", "nets? width? flood? replace?", "Gives grounds, supplies and the loops of converters their copper, before routing: layers of ground, supplies dividing theirs, areas at the parts of a loop. What has zones is left as it is, unless \"replace\" takes them away first.", (r, a) => r.Power(a)),
         new("repair", "nets? pairs? route?", "Takes up routing that clashes, as after parts have moved, and routes those nets again unless \"route\" is false.", (r, a) => r.Repair(a)),
-        new("route", "nets? layers? makeWay? replace? seconds? grid? viaCost? rounds?", "Routes what is open. \"replace\" takes the nets' routing up first; \"makeWay\" lets other routing be moved.", (r, a) => r.Route(a)),
+        new("unroute", "nets?", "Takes up the tracks, arcs and vias of nets, or of all: all but the vias under large pads, which lead heat.", (r, a) => r.Unroute(a)),
+        new("route", "nets? layers? makeWay? replace? seconds? grid? viaCost? rounds? viaInPad? supplyWidth? finish?", "Routes what is open. \"replace\" takes the nets' routing up first; \"makeWay\" lets other routing be moved. \"viaInPad\": never, lastResort or, for boards made with filled and capped vias, freely. \"finish\": true does what \"finish\" does afterwards.", (r, a) => r.Route(a)),
         new("bus", "nets path? layers? corridor? makeWay? replace? seconds? viaCost? rounds?", "Routes nets side by side, along a \"path\" of places when one is given, in a strip \"corridor\" mm wide.", (r, a) => r.Bus(a)),
         new("fanOut", "parts reach?", "Gives inner pads and supply pads of large parts a via each.", (r, a) => r.FanOut(a)),
         new("stitch", "area? net? pad? pitch? count? diameter? hole? touchPads?", "Joins a net's layers with vias, over an area or under a pad.", (r, a) => r.Stitch(a)),
         new("returnVias", "nets? within?", "Adds ground vias beside signals that change to a layer with another reference.", (r, a) => r.ReturnVias(a)),
+        new("finish", "nets? returnVias? lengths?", "Finishes what is routed: ground vias beside fast signals that change layers, then lengths to the matched length rules. Either can be left out with false.", (r, a) => r.Finish(a)),
         new("round", "nets radius?", "Makes the corners of nets' tracks into arcs, of three times the track's width unless \"radius\" says otherwise, or less where there is no room.", (r, a) => r.Round(a)),
         new("fence", "nets net? pitch? frequency? gap? diameter? hole?", "Sets ground vias along both sides of nets' tracks, \"pitch\" mm apart or close enough for a \"frequency\" in GHz (10 when neither is given).", (r, a) => r.Fence(a)),
         new("tune", "nets? pairs? tolerance? delay? target? amplitude? gap? corners?", "Lengthens nets or pairs to match, within \"tolerance\" mm or \"delay\" ps; with neither, everything to its matched length rules.", (r, a) => r.Tune(a)),
@@ -91,6 +95,7 @@ public sealed class BoardEdits
 
     private readonly List<(Operation Operation, JsonElement Json)> _edits = [];
     private bool _pour = true;
+    private JsonElement? _uses;       // the list itself, when it tells what layers are for
 
     private BoardEdits()
     {
@@ -104,7 +109,8 @@ public sealed class BoardEdits
 
     /// <summary>
     /// Reads a list: an array of edits, each an object with a "do" and its fields, or an object with "edits" and, if wanted,
-    /// "currents" (amperes by net, to be checked) and "pour": false (to leave touched zones unpoured).
+    /// "currents" (amperes by net, to be checked, and for how wide supplies are), "layerUses" (what copper layers are for, where their
+    /// names do not tell: signal, highSpeed, ground or power) and "pour": false (to leave touched zones unpoured).
     /// </summary>
     /// <param name="json">The text. Comments are allowed.</param>
     /// <returns>The list.</returns>
@@ -132,8 +138,9 @@ public sealed class BoardEdits
                     case "currents" when p.Value.ValueKind == JsonValueKind.Object && p.Value.EnumerateObject().All(c => c.Value.ValueKind == JsonValueKind.Number):
                         result.Report = new ReportOptions { Currents = p.Value.EnumerateObject().ToDictionary(c => c.Name, c => c.Value.GetDouble()) };
                         break;
+                    case "layerUses" when p.Value.ValueKind == JsonValueKind.Object: result._uses = root; break;
                     case "pour" when p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False: result._pour = p.Value.GetBoolean(); break;
-                    default: throw new EditException($"\"{p.Name}\" is not understood: a list has \"edits\", \"currents\" ({{\"5V\": 3}}) and \"pour\" (true or false)");
+                    default: throw new EditException($"\"{p.Name}\" is not understood: a list has \"edits\", \"currents\" ({{\"5V\": 3}}), \"layerUses\" ({{\"L2\": \"ground\"}}) and \"pour\" (true or false)");
                 }
             list = root.TryGetProperty("edits", out var edits) ? edits : throw new EditException("The list has no \"edits\"");
         }
@@ -160,13 +167,15 @@ public sealed class BoardEdits
     /// </summary>
     /// <param name="board">The board.</param>
     /// <param name="pour">Pours the zones given, in that order, in place of their earlier copper: the format's library does that. Null when it cannot.</param>
+    /// <param name="intent">What the schematics tell, for "place", "power" and "route"; null when there are none.</param>
     /// <param name="cancellationToken">Stops the work.</param>
     /// <returns>What was done, and what it made better and worse.</returns>
-    public EditRun Run(IPcbDocument board, Action<IReadOnlyList<IPcbZone>>? pour = null, CancellationToken cancellationToken = default)
+    /// <exception cref="EditException">The list tells what a layer is for that the board does not have.</exception>
+    public EditRun Run(IPcbDocument board, Action<IReadOnlyList<IPcbZone>>? pour = null, DesignIntent? intent = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(board);
         var before = BoardReport.Of(board, Report);
-        var runner = new EditRunner(board, pour, cancellationToken);
+        var runner = new EditRunner(board, pour, intent, Report.Currents, _uses is { } told ? new EditArguments(told, board).LayerUses("layerUses") : null, cancellationToken);
         var done = new List<EditOutcome>();
         foreach (var (operation, json) in _edits)
         {

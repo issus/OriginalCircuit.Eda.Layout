@@ -88,8 +88,8 @@ public sealed partial class ViaStitcher
 
     private (Coord Diameter, Coord Hole) SizeOf(string net, StitchOptions? options)
     {
-        var rule = _board.Rules.ViaSize(net);
-        return (options?.Diameter ?? rule?.Diameter.Preferred ?? Coord.FromMm(0.6), options?.HoleSize ?? rule?.Hole.Preferred ?? Coord.FromMm(0.3));
+        var (diameter, hole) = _board.Rules.ViaToUse(net);
+        return (options?.Diameter ?? diameter, options?.HoleSize ?? hole);
     }
 
     private StitchResult Stitch(CopperArea area, string net, StitchOptions? options, IPcbPad? within)

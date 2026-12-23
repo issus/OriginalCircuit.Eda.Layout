@@ -15,10 +15,15 @@ const string Usage = """
       eda-layout check <board> [--against <earlier board>]   What is wrong with it, or what has changed
       eda-layout try <board> <edits.json>                    What a list of edits would do; saves nothing
       eda-layout apply <board> <edits.json> --out <board>    Does it, and saves the board if it is no worse
+      eda-layout review <board>                              How well it is routed: returns, pairs, supplies, detours
+      eda-layout plan <board>                                Where its nets would run, and where there is no room
+      eda-layout intent <project>                            What the schematics tell of how parts belong together
       eda-layout show <board> --net|--part|--area|--at <x>   What is there: nets, parts, or copper in [x1,y1,x2,y2] or round x,y
       eda-layout channels <board>                            The parts of the design that are there several times
       eda-layout ops                                         The edits there are, and their fields
 
+      --project <p>     (try, apply, plan) The project with the schematics, by which parts are placed and power is laid out
+      --afresh          (plan) As though nothing were routed yet, and not only what is open
       --json            The result as JSON
       --each <n>        How many of anything to list (12)
       --currents <l>    Currents to check the copper for, in amperes: 5V=3,12V=1.5
@@ -39,6 +44,9 @@ try
         "check" => await Check(a),
         "try" => await Edit(a, false),
         "apply" => await Edit(a, true),
+        "review" => await Review(a),
+        "plan" => await Plan(a),
+        "intent" => await Intent(a),
         "show" => await Show(a),
         "channels" => await Channels(a),
         "ops" => Operations(a),
@@ -77,7 +85,7 @@ static async Task<int> Check(Arguments a)
 
 static async Task<int> Edit(Arguments a, bool save)
 {
-    if (save) a.Allow(2, "json", "each", "out", "anyway", "force"); else a.Allow(2, "json", "each");
+    if (save) a.Allow(2, "json", "each", "project", "out", "anyway", "force"); else a.Allow(2, "json", "each", "project");
     var to = save ? Path.GetFullPath(a.Value("out") ?? throw new UsageException("apply needs --out, the file to save to")) : null;
     if (to is not null && !a.Has("force") && File.Exists(to)) throw new UsageException($"{to} is there already: --force writes over it");
     if (to is not null && !Directory.Exists(Path.GetDirectoryName(to))) throw new UsageException($"there is no folder {Path.GetDirectoryName(to)}");
@@ -85,8 +93,9 @@ static async Task<int> Edit(Arguments a, bool save)
     var edits = BoardEdits.Parse(a.Files[1] == "-" ? await Console.In.ReadToEndAsync() : await File.ReadAllTextAsync(a.Files[1]));   // before the board, as it is quick
     var file = await BoardFile.Open(a.Files[0]);
     foreach (var p in file.Problems) Console.Error.WriteLine(p);
+    var intent = a.Value("project") is { } project ? await BoardFile.Intent(project) : null;
     var clock = Stopwatch.StartNew();
-    var run = edits.Run(file.Board, file.Pour);
+    var run = edits.Run(file.Board, file.Pour, intent);
 
     var worse = run.Change?.Verdict is Verdict.Worse or Verdict.Mixed;
     var saved = false;
@@ -109,6 +118,59 @@ static async Task<int> Edit(Arguments a, bool save)
     if (a.Json) Say(Json.Of(new { Complete = run.IsComplete, Saved = saved ? to : null, Seconds = Math.Round(clock.Elapsed.TotalSeconds, 1), run.Edits, Change = run.Change is { } c ? Json.Change(c) : null }), 0);
     else Say(run.ToText(a.Each) + state, 0);
     return !run.IsComplete || worse ? 1 : 0;
+}
+
+static async Task<int> Review(Arguments a)
+{
+    a.Allow(1, "json", "each");
+    var review = RoutingReview.Of((await BoardFile.Open(a.Files[0])).Board);
+    return Say(a.Json ? Json.Of(new { FastNets = review.FastNets.Select(n => new { n.Net, Length = Json.Mm(n.Length), n.Vias }), Remarks = review.Remarks.Select(r => new { r.Kind, r.Subject, Amount = Math.Round(r.Amount, 3), r.Message }) }) : review.ToText(a.Each), 0);
+}
+
+static async Task<int> Plan(Arguments a)
+{
+    a.Allow(1, "json", "each", "project", "afresh");
+    var board = (await BoardFile.Open(a.Files[0])).Board;
+    var plan = BoardPlan.Make(board, new PlanOptions { Afresh = a.Has("afresh"), Intent = a.Value("project") is { } project ? await BoardFile.Intent(project) : null });
+    double[] At(CoordPoint p) => [Json.Mm(p.X - board.Origin.X), Json.Mm(p.Y - board.Origin.Y)];
+    string Layer(int id) => board.Layers.FirstOrDefault(l => l.Id == id)?.Name ?? $"layer {id}";
+    if (a.Json)
+        return Say(Json.Of(new
+        {
+            Length = Json.Mm(plan.Length), plan.Vias, plan.Cut, TightSpots = plan.TightSpots.Select(s => new { At = At(s.At), Layer = Layer(s.Layer), Wanted = Math.Round(s.Wanted, 1), Room = Math.Round(s.Room, 1), s.Nets, s.Near }),
+            Ways = plan.Ways.Select(w => new { w.Net, Length = Json.Mm(w.Length), w.Vias, Legs = w.Legs.Select(l => new { Layer = Layer(l.Layer), From = At(l.Start), To = At(l.End) }) }),
+        }), 0);
+    if (plan.Ways.Count == 0 && !a.Has("afresh")) return Say("Everything is joined: --afresh plans it as though nothing were routed.", 0);
+    Console.WriteLine($"{plan.Ways.Count} nets, {plan.Length.ToMm():0} mm with {plan.Vias} vias{(plan.TightSpots.Count == 0 && plan.Cut.Count == 0 ? "; all of it fits" : "")}");
+    if (plan.Cut.Count > 0) Console.WriteLine($"No way at all for {string.Join(", ", plan.Cut.Take(a.Each))}{(plan.Cut.Count > a.Each ? $" and {plan.Cut.Count - a.Each} more" : "")}");
+    foreach (var s in plan.TightSpots.Take(a.Each)) Console.WriteLine($"Tight at {At(s.At)[0]:0.##}, {At(s.At)[1]:0.##} on {Layer(s.Layer)}: {s.Wanted:0.#} tracks want through where {s.Room:0.#} fit{(s.Near.Count > 0 ? $", by {string.Join(", ", s.Near.Take(4))}" : "")}: {string.Join(", ", s.Nets.Take(6))}");
+    if (plan.TightSpots.Count > a.Each) Console.WriteLine($"… and {plan.TightSpots.Count - a.Each} more tight places");
+    return 0;
+}
+
+static async Task<int> Intent(Arguments a)
+{
+    a.Allow(1, "json", "each");
+    var intent = await BoardFile.Intent(a.Files[0]);
+    if (a.Json)
+        return Say(Json.Of(new
+        {
+            Loops = intent.Loops.Select(l => new { Node = l.Node.Name, Supply = l.Supply.Name, Return = l.Return.Name, Switches = l.Switches.Select(p => p.Designator), Capacitors = l.Capacitors.Select(p => p.Designator), Inductor = l.Inductor?.Designator, Output = l.Output?.Name, l.Evidence }),
+            Attachments = intent.Attachments.Select(t => new { Part = t.Part.Designator, To = t.Anchor.Designator, Pins = t.Pins.Select(p => p.PinDesignator).Distinct(), Net = t.Net.Name, t.Kind, t.Evidence, t.Steps }),
+            Rails = intent.Rails.Select(r => new { Net = r.Net.Name, r.Volts, Sources = r.Sources.Select(p => p.Designator), Loads = r.Loads.Select(p => p.Designator), Microfarads = Math.Round(r.Farads * 1e6, 3) }),
+            Bundles = intent.Bundles.Select(b => new { b.Between, b.ByParts, Signals = b.Paths.Select(p => p.Nets.Select(n => n.Name)) }),
+        }), 0);
+    void List<T>(string what, IReadOnlyList<T> those)
+    {
+        Console.WriteLine($"{what}: {those.Count}");
+        foreach (var t in those.Take(a.Each)) Console.WriteLine($"  {t}");
+        if (those.Count > a.Each) Console.WriteLine($"  … and {those.Count - a.Each} more");
+    }
+    List("Loops to keep tight", intent.Loops);
+    List("Small parts and where they belong", intent.Attachments);
+    List("Supplies", intent.Rails);
+    List("Signals that go together", intent.Bundles);
+    return 0;
 }
 
 static async Task<int> Channels(Arguments a)
@@ -151,7 +213,7 @@ namespace OriginalCircuit.Eda.Layout.Cli
 
     internal sealed class Arguments
     {
-        private static readonly string[] Switches = ["json", "anyway", "force"];
+        private static readonly string[] Switches = ["json", "anyway", "force", "afresh"];
         private readonly Dictionary<string, string> _options = [];
 
         public Arguments(string[] args)

@@ -151,14 +151,7 @@ public sealed partial class Autorouter
         // Layers for supplies are for supplies, unless they are all there is.
         if (asked?.Layers is null && _options.Layers is null && !isSupply && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
         var asWide = isSupply ? _options.SupplyWidth.ToRaw() : 0;
-        var via = _rules.ViaSize(net);
-        var (diameter, hole) = (via?.Diameter.Preferred ?? _options.DefaultViaDiameter, via?.Hole.Preferred ?? _options.DefaultViaHole);
-        if (_rules.AnnularRing(net) is { } ring && hole + ring * 2 > diameter)
-        {
-            // The sizes to use leave too little copper round the hole: take the smallest hole, and more copper if that is not enough.
-            hole = via?.Hole.Min ?? hole;
-            if (hole + ring * 2 > diameter) diameter = hole + ring * 2;
-        }
+        var (diameter, hole) = _rules.ViaToUse(net, _options.DefaultViaDiameter, _options.DefaultViaHole);
         return new NetPlan
         {
             Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Widths = layers.Select(l => l.Width).ToArray(), MinWidths = layers.Select(l => l.Min).ToArray(),
@@ -466,6 +459,7 @@ public sealed partial class Autorouter
         // Down to the planes first. What stands in the way of a signal there may move like any other track.
         if (options.DropSupplies)
             laid.UnionWith(FanOut.Supplies(board, new FanOutOptions { ViaInPad = options.ViaInPad, SupplyWidth = options.SupplyWidth, Pads = p => options.Nets?.Contains(p.NetName!, StringComparer.OrdinalIgnoreCase) != false }).Apply(board));
+        Centre();
         pour();
         // One plan for all rounds, or what one laid by it the next would move.
         if (options is { PlanFirst: true, Planned: null }) options = options with { Planned = PlanLayers(board, new LayoutBoard(board, new BoardRules(board, options.DefaultClearance)), options) };
@@ -503,6 +497,7 @@ public sealed partial class Autorouter
             laid.ExceptWith(result.Removed);
             fought.AddRange(result.Removed);
             laid.UnionWith(result.Apply(board));
+            Centre();
             joined.UnionWith(result.Tracks.Select(t => t.NetName).Concat(result.Vias.Select(v => v.NetName)));
             pour();
         }
@@ -524,6 +519,7 @@ public sealed partial class Autorouter
         }
         return results;
 
+        void Centre() => laid.UnionWith(RoutingRepair.EndAtCentres(board, laid.Contains));
         bool MayMove(object o) => laid.Contains(o) || options.MayMove?.Invoke(o) == true;
         static string? NetOf(object o) => o switch { IPcbTrack t => t.NetName, IPcbVia v => v.NetName, _ => null };
 
