@@ -848,7 +848,8 @@ public sealed partial class Autorouter
         {
             if (s.Kind == PcbScopeTest.Zone && !_options.KeepClearOfZones || !ClearanceCheck.Differ(shape, s)) continue;
             var required = _rules.Clearance(shape, s) + s.Slack;
-            if (CopperShape.Gap(shape, s, required).Gap < required - 2) return true;
+            // Less than what a check allows, as what is asked about may have yet to be put on whole units.
+            if (CopperShape.Gap(shape, s, required).Gap < required - 1) return true;
         }
         return false;
     }
@@ -860,7 +861,7 @@ public sealed partial class Autorouter
             var gap = _rules.EdgeClearance(shape.Net, shape.Layer, shape.Kind) ?? 0;
             if (!edge.Contains(shape.Lines[0].A)) return true;
             foreach (var area in _board.Cutouts.Prepend(edge))
-                if (area.IsNear(shape, gap) && area.GapToEdges(shape, gap).Gap < gap - 2) return true;
+                if (area.IsNear(shape, gap) && area.GapToEdges(shape, gap).Gap < gap - 1) return true;
             if (_board.Cutouts.Any(c => c.Contains(shape.Lines[0].A))) return true;
         }
         foreach (var (keepout, area) in _board.Keepouts)
@@ -925,12 +926,21 @@ public sealed partial class Autorouter
     private void Shape(Wiring route)
     {
         route.Shapes = [];
+        // On whole units, as it will be on the board: rounded only then, it could come nearer to something than it was found to be.
+        for (var i = 0; i < route.Runs.Count; i++) route.Runs[i] = route.Runs[i] with { Points = Whole(route.Runs[i].Points) };
         foreach (var (layer, points, width) in route.Runs)
             foreach (var (a, b) in points.Zip(points.Skip(1)))
                 route.Shapes.Add(new CopperShape { Source = route, Kind = PcbScopeTest.Track, Layer = layer, Net = route.Net.Net, Lines = [(a, b)], Radius = width / 2 }.Measure());
         foreach (var via in route.Vias)
             foreach (var layer in _board.Signal)
                 route.Shapes.Add(new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = layer, Net = route.Net.Net, Lines = [(Pt.Of(via.Location), Pt.Of(via.Location))], Radius = via.Diameter.ToRaw() / 2.0 }.Measure());
+    }
+
+    private static List<Pt> Whole(List<Pt> points)
+    {
+        var whole = new List<Pt>(points.Count);
+        foreach (var p in points) if (Pt.Of(p.ToCoordPoint()) is var at && (whole.Count == 0 || at != whole[^1])) whole.Add(at);
+        return whole;
     }
 
     private bool Obstructed(Wiring route) => route.Shapes.Any(s => Hits(s, _board.Index) || OffBoard(s) || _keepAll && Hits(s, _routed));
@@ -945,6 +955,22 @@ public sealed partial class Autorouter
     {
         route.Net.Routes.Remove(route);
         foreach (var s in route.Shapes) _routed.Remove(s);
+    }
+
+    // Gives a route other runs. It is another route from then on: the one before may be among those kept to go back to.
+    private Wiring Redraw(Wiring route, List<(int Layer, List<Pt> Points, double Width)> runs)
+    {
+        var other = new Wiring { Net = route.Net, Runs = runs, Vias = route.Vias, Originals = route.Originals, Ends = route.Ends, Coupled = route.Coupled, IsTrunk = route.IsTrunk };
+        Shape(other);
+        Exchange(route, other);
+        return other;
+    }
+
+    private void Exchange(Wiring route, Wiring other)
+    {
+        foreach (var s in route.Shapes) _routed.Remove(s);
+        route.Net.Routes[route.Net.Routes.IndexOf(route)] = other;
+        foreach (var s in other.Shapes) _routed.Add(s);
     }
 
     // The routes in each other's way, with how many places each is; and makes those places dearer from now on.
@@ -1011,15 +1037,8 @@ public sealed partial class Autorouter
             var after = route.Runs.Select(r => Shorten(net, r.Layer, r.Points, r.Width)).ToList();
             if (before.Zip(after).All(p => p.First.Count == p.Second.Count)) continue;
             var pieces = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList()).Count;
-            void Use(List<List<Pt>> points)
-            {
-                foreach (var s in route.Shapes) _routed.Remove(s);
-                for (var i = 0; i < points.Count; i++) route.Runs[i] = route.Runs[i] with { Points = points[i] };
-                Shape(route);
-                foreach (var s in route.Shapes) _routed.Add(s);
-            }
-            Use(after);
-            if (BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList()).Count > pieces) Use(before);
+            var straight = Redraw(route, route.Runs.Zip(after, (run, points) => run with { Points = points }).ToList());
+            if (BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList()).Count > pieces) Exchange(straight, route);
         }
     }
 
@@ -1078,11 +1097,7 @@ public sealed partial class Autorouter
                 }
             }
             if (runs.Count == route.Runs.Count && runs.Zip(route.Runs).All(r => r.First.Width == r.Second.Width)) continue;
-            foreach (var s in route.Shapes) _routed.Remove(s);
-            route.Runs.Clear();
-            route.Runs.AddRange(runs);
-            Shape(route);
-            foreach (var s in route.Shapes) _routed.Add(s);
+            Redraw(route, runs);
         }
     }
 

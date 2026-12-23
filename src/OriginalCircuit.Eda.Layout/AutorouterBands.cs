@@ -1659,10 +1659,8 @@ public sealed partial class Autorouter
     {
         foreach (var route in net.Routes.Where(r => r.Originals is null).ToList())
         {
-            foreach (var s in route.Shapes) _routed.Remove(s);
-            for (var i = 0; i < route.Runs.Count; i++) route.Runs[i] = route.Runs[i] with { Points = Square(net, route.Runs[i].Layer, route.Runs[i].Points, route.Runs[i].Width) };
-            Shape(route);
-            foreach (var s in route.Shapes) _routed.Add(s);
+            // Its own shapes are of its net, and in nobody's way.
+            Redraw(route, route.Runs.Select(run => run with { Points = Square(net, run.Layer, run.Points, run.Width) }).ToList());
         }
     }
 
