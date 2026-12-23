@@ -47,8 +47,37 @@ foreach (var v in ClearanceCheck.Run(board)) Console.WriteLine(v.Description);
 var open = BoardConnectivity.Find(board).Where(net => net.Value.Count > 1);   // nets still in pieces
 ```
 
-`BoardRules` answers what the rules say about one net: `TrackWidth(net, layer)`, `PairGap(net, layer)`, `ViaSize(net)`,
-`MayRoute(net, layer)`.
+`BoardRules` answers what the rules say about one net, in one object:
+
+```csharp
+var rules = new BoardRules(board);
+var usb = rules.For("USB_P", layer: 1);   // Role, Width, Clearance, ViaDiameter, ViaHole, Impedance, DelayPerMillimetre,
+                                          // Pair, Partner, PairGap, MaxUncoupledLength, MatchedWith, MayRoute
+```
+
+`ClearanceProbe` tells what a track or via would be too near before it is on the board:
+
+```csharp
+var probe = new ClearanceProbe(board);
+foreach (var hit in probe.Track(from, to, width, layer: 1, net: "SCL"))   // the worst first
+    Console.WriteLine($"{hit.Gap.ToMm()} mm from {hit.Description}, not {hit.Required.ToMm()} ({hit.Rule})");
+```
+
+## Repair
+
+After parts have moved, some routing no longer fits:
+
+```csharp
+var plan = RoutingRepair.Plan(board);          // changes nothing
+foreach (var clash in plan.Clashes) Console.WriteLine(clash.Description);
+
+plan.Apply();                                  // or move the part instead, and plan again
+Autorouter.RouteAndPour(board, pour, new RoutingOptions { Nets = plan.Nets });
+```
+
+The plan takes up the tracks, arcs and vias that clash and what then leads nowhere, back to the nearest junction, and leaves the
+rest of the net. A differential pair goes whole, both nets of it (`KeepPairsWhole`). `Keep` names what must stay. Copper that has
+lost its net gets back the one of the pads it joins. `RoutingRepair.FindDeadEnds` finds what leads nowhere on any board.
 
 ## Lengths
 

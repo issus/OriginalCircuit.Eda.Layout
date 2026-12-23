@@ -12,6 +12,10 @@ public sealed class BoardRules
 {
     private readonly Dictionary<(PcbClassKind, string), HashSet<string>> _classes = new();
     private readonly Dictionary<string, string> _pairOfNet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PcbImpedanceProfile> _profiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _nets;
+    private readonly List<IPcbDifferentialPair> _pairs;
+    private readonly Lazy<Dictionary<string, NetRole>> _roles;
     private readonly List<PcbDesignRule> _rules;
     private readonly List<PcbDesignRule> _clearances;
     private readonly bool _padsMatter;
@@ -40,6 +44,10 @@ public sealed class BoardRules
             _pairOfNet[pair.PositiveNetName] = pair.Name;
             _pairOfNet[pair.NegativeNetName] = pair.Name;
         }
+        foreach (var p in board.ImpedanceProfiles) _profiles.TryAdd(p.Name, p);
+        _nets = board.Nets.Select(n => n.Name).ToList();
+        _pairs = board.DifferentialPairs.ToList();
+        _roles = new Lazy<Dictionary<string, NetRole>>(() => Roles(board));
         _rules = board.DesignRules.Where(r => r.Enabled).OrderBy(r => r.Priority).ToList();
         _clearances = _rules.Where(r => r.Constraint is PcbRuleConstraint.Clearance).ToList();
         _padsMatter = _clearances.Any(r => Asks(r.Scope) || Asks(r.SecondScope));
@@ -218,6 +226,75 @@ public sealed class BoardRules
         PcbValueRange? width = rule.WidthByLayer.TryGetValue(layer, out var w) ? Whole(w) : null;
         if (rule.ByLayer.TryGetValue(layer, out var gap)) return (Whole(gap), width, rule.MaxUncoupledLength);
         return rule.Impedance is not null && rule.ByLayer.Count > 0 ? null : (Whole(rule.Gap), width, rule.MaxUncoupledLength);
+    }
+
+    /// <summary>What the net is for, as far as the board tells.</summary>
+    /// <param name="net">The net.</param>
+    /// <returns>Its role; <see cref="NetRole.Signal"/> for one the board does not have.</returns>
+    public NetRole RoleOf(string net) => _roles.Value.GetValueOrDefault(net);
+
+    // Supplies by their rules, their planes and their zones; the others by their tracks' rules.
+    private Dictionary<string, NetRole> Roles(IPcbDocument board)
+    {
+        var roles = new Dictionary<string, NetRole>(StringComparer.OrdinalIgnoreCase);
+        var pads = board.Pads.Where(p => p.NetName is not null).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var layer = board.Layers.FirstOrDefault(l => l.IsCopper)?.Id ?? 0;
+        var poured = board.Zones.Select(z => z.NetName).Concat(board.Layers.Select(l => l.PlaneNet)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var net in _nets)
+        {
+            var track = new Subject(PcbScopeTest.Track, net, layer);
+            roles[net] = _pairOfNet.ContainsKey(net) ? NetRole.Pair
+                : First<PcbRuleConstraint.Supply>(new Subject(PcbScopeTest.Net, net, layer)) is { } supply ? supply.Voltage == 0 ? NetRole.Ground : NetRole.Power
+                : First<PcbRuleConstraint.TrackWidth>(track) is { Impedance: not null } ? NetRole.Controlled
+                : poured.Contains(net) && pads.GetValueOrDefault(net) > 2 ? NamedGround(net) ? NetRole.Ground : NetRole.Power
+                : NetRole.Signal;
+        }
+        return roles;
+
+        static bool NamedGround(string net) => net.Contains("GND", StringComparison.OrdinalIgnoreCase) || net.Contains("VSS", StringComparison.OrdinalIgnoreCase)
+            || net.Equals("0V", StringComparison.OrdinalIgnoreCase) || net.Contains("GROUND", StringComparison.OrdinalIgnoreCase) || net.Contains("EARTH", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Everything the rules say of routing a net on a layer.</summary>
+    /// <param name="net">The net.</param>
+    /// <param name="layer">The layer's id.</param>
+    /// <returns>The answers in one place.</returns>
+    public NetRules For(string net, int layer)
+    {
+        var track = new Subject(PcbScopeTest.Track, net, layer);
+        var pair = _pairOfNet.TryGetValue(net, out var name) ? _pairs.First(p => p.Name == name) : null;
+        var pairRule = pair is null ? null : First<PcbRuleConstraint.PairGap>(track);
+        var gap = PairGap(net, layer);
+        var via = ViaSize(net);
+        // Against a track of a net no rule singles out.
+        var other = new CopperShape { Source = this, Kind = PcbScopeTest.Track, Layer = layer, Net = "" };
+        var matched = RuleFor<PcbRuleConstraint.MatchedLength>(track);
+        return new NetRules(net, layer)
+        {
+            Role = RoleOf(net),
+            MayRoute = MayRoute(net, layer),
+            Width = gap?.Width ?? (HasPairRule(net, layer) && gap is null ? null : TrackWidth(net, layer)),
+            Clearance = Coord.FromRaw((int)Math.Round(Between(new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = net }, other))),
+            ViaDiameter = via?.Diameter, ViaHole = via?.Hole,
+            Impedance = pairRule?.Impedance ?? First<PcbRuleConstraint.TrackWidth>(track)?.Impedance,
+            DelayPerMillimetre = Profile(net, layer) is { } profile && _profiles.TryGetValue(profile, out var p2) && p2.ByLayer.TryGetValue(layer, out var made) ? made.Delay : null,
+            Pair = pair?.Name,
+            Partner = pair is null ? null : string.Equals(pair.PositiveNetName, net, StringComparison.OrdinalIgnoreCase) ? pair.NegativeNetName : pair.PositiveNetName,
+            PairGap = gap?.Gap, MaxUncoupledLength = pairRule?.MaxUncoupledLength,
+            MatchedWith = matched?.Constraint is PcbRuleConstraint.MatchedLength { BetweenNets: true }
+                ? _nets.Where(n => !string.Equals(n, net, StringComparison.OrdinalIgnoreCase) && ReferenceEquals(RuleFor<PcbRuleConstraint.MatchedLength>(new Subject(PcbScopeTest.Track, n, layer)), matched)).ToList()
+                : [],
+        };
+    }
+
+    // The rule that sets the distance between two shapes, for a report; null when none surely does.
+    internal string? ClearanceRule(CopperShape a, CopperShape b)
+    {
+        var (a1, a2, _) = _seen[SignatureOf(a)];
+        var (b1, b2, _) = _seen[SignatureOf(b)];
+        for (var i = 0; i < _clearances.Count; i++)
+            if (a1[i] == true && b2[i] == true || a2[i] == true && b1[i] == true) return _clearances[i].Name;
+        return null;
     }
 
     // Whether a pair rule covers a net on a layer, whatever it says.

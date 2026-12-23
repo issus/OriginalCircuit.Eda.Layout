@@ -1,0 +1,146 @@
+using OriginalCircuit.Eda.Enums;
+using OriginalCircuit.Eda.Models.Pcb;
+using OriginalCircuit.Eda.Primitives;
+using Xunit;
+using static OriginalCircuit.Eda.Layout.Tests.TestBoard;
+
+namespace OriginalCircuit.Eda.Layout.Tests;
+
+public class RepairTests
+{
+    private static IPcbTrack Track(TestBoard b, string? net, double x1, double y1, double x2, double y2) => b.CreateTrack(P(x1, y1), P(x2, y2), Mm(0.2), 1, net);
+
+    [Fact]
+    public void Only_what_clashes_goes_and_what_that_leaves_hanging_back_to_the_junction()
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 5); b.AddPad("A", 25, 5); b.AddPad("A", 15, 15);
+        var kept = new[] { Track(b, "A", 5, 5, 15, 5), Track(b, "A", 15, 5, 15, 15) };
+        var hanging = Track(b, "A", 15, 5, 20, 5);
+        var clashing = Track(b, "A", 20, 5, 25, 5);
+        b.AddPad("B", 22, 5);
+        var plan = RoutingRepair.Plan(b);
+        var clash = Assert.Single(plan.Clashes);
+        Assert.Same(clashing, clash.Remove);
+        Assert.Equal(Coord.Zero, clash.Gap);
+        Assert.Equal(["A"], plan.Nets);
+        Assert.Equal(4, b.TrackList.Count);   // nothing has gone yet
+        plan.Apply();
+        Assert.Equal(kept, b.TrackList);
+        Assert.DoesNotContain(hanging, b.TrackList);
+        Assert.Empty(ClearanceCheck.Run(b));
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public void A_pair_goes_whole_or_as_two_nets(bool whole, int left)
+    {
+        var b = new TestBoard(40, 40);
+        foreach (var (net, y) in new[] { ("D_P", 10.0), ("D_N", 11.5) })
+        {
+            b.AddPad(net, 5, y); b.AddPad(net, 25, y);
+            Track(b, net, 5, y, 25, y);
+        }
+        b.PairList.Add(new Pair("D", "D_P", "D_N"));
+        b.AddPad("X", 15, 9.4);
+        var plan = RoutingRepair.Plan(b, new RepairOptions { KeepPairsWhole = whole });
+        Assert.Equal("D", Assert.Single(plan.Clashes).Pair);
+        Assert.Equal(whole ? ["D"] : Array.Empty<string>(), plan.Pairs);
+        plan.Apply();
+        Assert.Equal(left, b.TrackList.Count);
+    }
+
+    [Fact]
+    public void Of_two_tracks_the_one_in_more_clashes_goes_unless_it_is_to_stay()
+    {
+        TestBoard Board()
+        {
+            var b = new TestBoard(40, 40);
+            b.AddPad("A", 5, 10); b.AddPad("A", 25, 10);
+            Track(b, "A", 5, 10, 25, 10);
+            foreach (var (net, x) in new[] { ("B", 10.0), ("C", 15.0) })
+            {
+                b.AddPad(net, x, 5); b.AddPad(net, x, 15);
+                Track(b, net, x, 5, x, 15);
+            }
+            return b;
+        }
+        var b = Board();
+        Assert.Equal(["A"], RoutingRepair.Plan(b).Nets);
+        var kept = b.TrackList[0];
+        Assert.Equal(["B", "C"], RoutingRepair.Plan(b, new RepairOptions { Keep = o => ReferenceEquals(o, kept) }).Nets);
+    }
+
+    [Fact]
+    public void Copper_that_lost_its_net_gets_it_back_from_the_pads_it_joins()
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 5); b.AddPad("A", 15, 15);
+        Track(b, null, 5, 5, 15, 5); Track(b, null, 15, 5, 15, 15);
+        b.AddPad("B", 25, 5); b.AddPad("C", 35, 5);
+        Track(b, null, 25, 5, 35, 5);   // joins two nets: whose it was, nobody can tell
+        var plan = RoutingRepair.Plan(b, new RepairOptions { Keep = _ => true });
+        Assert.Equal(["A", "A"], plan.Restore.Select(r => r.Net));
+        plan.Apply();
+        Assert.Equal(["A", "A", null], b.TrackList.Select(t => t.NetName));
+    }
+
+    [Fact]
+    public void Dead_ends_and_vias_that_join_nothing_are_found_with_poured_copper_as_something_to_touch()
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 5);
+        var stub = Track(b, "A", 5, 5, 10, 5);
+        var lone = b.CreateVia(P(10, 5), Mm(0.5), Mm(0.25), 1, 2, "A");
+        b.AddPad("G", 5, 20);
+        Track(b, "G", 5, 20, 10, 20);
+        b.CreateVia(P(10, 20), Mm(0.5), Mm(0.25), 1, 2, "G");
+        b.Poured.Add(new PcbCopperShape(new object(), PcbScopeTest.Zone, 2, "G") { Areas = [new PcbCopperArea([P(8, 18), P(30, 18), P(30, 30), P(8, 30)], [])] });
+        Assert.Equal(new object[] { stub, lone }.ToHashSet(), RoutingRepair.FindDeadEnds(b).ToHashSet());
+    }
+
+    [Fact]
+    public void A_probe_tells_what_new_copper_would_be_too_near()
+    {
+        var b = new TestBoard(40, 40);
+        var pad = b.AddPad("A", 10, 10);
+        var track = Track(b, "B", 10, 12, 20, 12);
+        var probe = new ClearanceProbe(b);
+        // 0.2 mm wide, 0.1 mm from the pad (its edge is at y 10.5).
+        var hit = Assert.Single(probe.Track(P(5, 10.7), P(15, 10.7), Mm(0.2), 1, "C"));
+        Assert.Same(pad, hit.Object);
+        Assert.Equal(0.1, hit.Gap.ToMm(), 3);
+        Assert.Equal(0.15, hit.Required.ToMm(), 3);
+        Assert.Equal("Clearance", hit.Rule);
+        Assert.Empty(probe.Track(P(5, 10.7), P(15, 10.7), Mm(0.2), 1, "A"));
+        Assert.Empty(probe.Track(P(5, 10.7), P(15, 10.7), Mm(0.2), 2, "C"));
+        Assert.Same(track, probe.Via(P(15, 12.2), Mm(0.5), Mm(0.25), "C")[0].Object);
+        Assert.Null(Assert.Single(probe.Track(P(5, 0.2), P(15, 0.2), Mm(0.2), 1, "C")).Object);   // the board's edge
+        Assert.Empty(new ClearanceProbe(b, o => ReferenceEquals(o, track)).Track(P(5, 12), P(15, 12), Mm(0.2), 1, "C"));
+    }
+
+    [Fact]
+    public void The_rules_answer_for_a_net_and_a_layer_in_one_place()
+    {
+        var b = new TestBoard(40, 40);
+        foreach (var net in new[] { "D_P", "D_N", "GND", "RF", "IO", "3V3" }) b.AddPad(net, 5, 5 + b.PadList.Count * 3);
+        b.PairList.Add(new Pair("D", "D_P", "D_N"));
+        PcbRuleScope Net(string n) => new PcbRuleScope.Test(PcbScopeTest.Net, n);
+        b.Rules.Insert(0, new PcbDesignRule("Pair", new PcbRuleConstraint.PairGap(new PcbValueRange(Mm(0.1), Mm(0.12), Mm(0.2))) { MaxUncoupledLength = Mm(5) }, new PcbRuleScope.All()));
+        b.Rules.Insert(0, new PcbDesignRule("RF", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.3), Mm(0.3), Mm(0.3))) { Impedance = 50 }, Net("RF")));
+        b.Rules.Insert(0, new PcbDesignRule("Ground", new PcbRuleConstraint.Supply(0), Net("GND")));
+        b.Rules.Insert(0, new PcbDesignRule("3V3", new PcbRuleConstraint.Supply(3.3), Net("3V3")));
+        var rules = new BoardRules(b);
+        var p = rules.For("D_P", 1);
+        Assert.Equal((NetRole.Pair, "D", "D_N"), (p.Role, p.Pair, p.Partner));
+        Assert.Equal(0.12, p.PairGap!.Value.Preferred.ToMm(), 3);
+        Assert.Equal(5, p.MaxUncoupledLength!.Value.ToMm(), 3);
+        var rf = rules.For("RF", 1);
+        Assert.Equal((NetRole.Controlled, 50.0), (rf.Role, rf.Impedance));
+        Assert.Equal(0.3, rf.Width!.Value.Preferred.ToMm(), 3);
+        Assert.Equal(0.15, rf.Clearance.ToMm(), 3);
+        Assert.True(rf.MayRoute);
+        Assert.Equal([NetRole.Ground, NetRole.Power, NetRole.Signal], new[] { "GND", "3V3", "IO" }.Select(rules.RoleOf));
+    }
+}

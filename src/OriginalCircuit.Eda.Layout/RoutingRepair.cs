@@ -1,0 +1,227 @@
+using OriginalCircuit.Eda.Enums;
+using OriginalCircuit.Eda.Models.Pcb;
+using OriginalCircuit.Eda.Primitives;
+
+namespace OriginalCircuit.Eda.Layout;
+
+/// <summary>How to repair a board's routing.</summary>
+public sealed record RepairOptions
+{
+    /// <summary>
+    /// Whether the two nets of a differential pair go together: where one has a track to come up, all the tracks of both do,
+    /// so that they are routed again as a pair.
+    /// </summary>
+    public bool KeepPairsWhole { get; init; } = true;
+
+    /// <summary>The tracks, arcs and vias that must stay, whatever they clash with; null for none.</summary>
+    public Func<object, bool>? Keep { get; init; }
+}
+
+/// <summary>A clash that keeps routing from standing as it is.</summary>
+/// <param name="First">One object.</param>
+/// <param name="Second">The other.</param>
+/// <param name="Layer">The layer's id.</param>
+/// <param name="At">Where they come nearest.</param>
+/// <param name="Gap">How near; zero where they touch.</param>
+/// <param name="Required">The distance to keep.</param>
+/// <param name="Remove">Which of the two the plan takes up; null when neither is routing it may.</param>
+/// <param name="Description">The clash in words.</param>
+public sealed record RepairClash(object First, object Second, int Layer, CoordPoint At, Coord Gap, Coord Required, object? Remove, string Description)
+{
+    /// <summary>The differential pair whose track is in the clash; null for none. Moving the other object may spare both its nets.</summary>
+    public string? Pair { get; init; }
+}
+
+/// <summary>
+/// What it takes to repair a board's routing after parts have moved. Nothing is changed until <see cref="Apply"/>; look at
+/// <see cref="Clashes"/> first, as moving a part a little may be better than routing again.
+/// </summary>
+public sealed class RepairPlan
+{
+    private readonly IPcbDocument _board;
+
+    internal RepairPlan(IPcbDocument board) => _board = board;
+
+    /// <summary>What clashes, and what is to go for it.</summary>
+    public IReadOnlyList<RepairClash> Clashes { get; internal init; } = [];
+
+    /// <summary>The tracks, arcs and vias to take up: those that clash, the rest of their pairs, and what then leads nowhere.</summary>
+    public IReadOnlyList<object> Remove { get; internal init; } = [];
+
+    /// <summary>The differential pairs taken up whole, by name.</summary>
+    public IReadOnlyList<string> Pairs { get; internal init; } = [];
+
+    /// <summary>The tracks, arcs and vias that have lost their net, with the one the pads they join are on.</summary>
+    public IReadOnlyList<(object Object, string Net)> Restore { get; internal init; } = [];
+
+    /// <summary>The nets to route again.</summary>
+    public IReadOnlyList<string> Nets { get; internal init; } = [];
+
+    /// <summary>Carries the plan out on the board.</summary>
+    public void Apply()
+    {
+        foreach (var (o, net) in Restore)
+            switch (o)
+            {
+                case IPcbTrack t: t.NetName = net; break;
+                case IPcbArc a: a.NetName = net; break;
+                case IPcbVia v: v.NetName = net; break;
+            }
+        RoutingRepair.Take(_board, Remove);
+    }
+}
+
+/// <summary>Finds which of a board's routing no longer fits it, as when parts have moved, and takes up no more than that.</summary>
+public static class RoutingRepair
+{
+    /// <summary>Works out what to do.</summary>
+    /// <param name="board">The board.</param>
+    /// <param name="options">How; null for the defaults.</param>
+    /// <returns>The plan. It changes nothing by itself.</returns>
+    public static RepairPlan Plan(IPcbDocument board, RepairOptions? options = null)
+    {
+        options ??= new RepairOptions();
+        var layout = new LayoutBoard(board, new BoardRules(board));
+        bool IsRouting(CopperShape s) => s.Component is null && s.Zone is null && !s.IsBareHole && s.Source is IPcbTrack or IPcbArc or IPcbVia && options.Keep?.Invoke(s.Source) != true;
+
+        var restored = LostNets(layout);
+        string? NetOf(CopperShape s) => s.Net ?? restored.GetValueOrDefault(s.Source);
+        var pairOf = new Dictionary<string, IPcbDifferentialPair>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in board.DifferentialPairs) pairOf[p.PositiveNetName] = pairOf[p.NegativeNetName] = p;
+
+        // Poured copper makes way when it is poured again.
+        var clashes = ClearanceCheck.Find(layout).Where(c => c.A.Zone is null && c.B.Zone is null)
+            .Where(c => c.A.IsBareHole || c.B.IsBareHole || NetOf(c.A) is not { } one || !string.Equals(one, NetOf(c.B), StringComparison.OrdinalIgnoreCase)).ToList();
+
+        // Routing against what cannot go has to; of two tracks the one that is in more clashes, then the shorter.
+        var gone = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var c in clashes)
+            if (IsRouting(c.A) != IsRouting(c.B)) gone.Add(IsRouting(c.A) ? c.A.Source : c.B.Source);
+        while (true)
+        {
+            var open = clashes.Where(c => IsRouting(c.A) && IsRouting(c.B) && !gone.Contains(c.A.Source) && !gone.Contains(c.B.Source)).ToList();
+            if (open.Count == 0) break;
+            var worst = open.SelectMany(c => new[] { c.A, c.B }).GroupBy(s => s.Source, ReferenceEqualityComparer.Instance)
+                .OrderBy(g => NetOf(g.First()) is { } n && pairOf.ContainsKey(n) ? 1 : 0).ThenByDescending(g => g.Count()).ThenBy(g => Size(g.First())).First();
+            gone.Add(worst.Key!);
+        }
+
+        var nets = layout.Shapes.Where(s => gone.Contains(s.Source)).Select(NetOf).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var pairs = options.KeepPairsWhole ? nets.Where(pairOf.ContainsKey).Select(n => pairOf[n]).Distinct().ToList() : [];
+        foreach (var pair in pairs)
+            foreach (var net in new[] { pair.PositiveNetName, pair.NegativeNetName })
+            {
+                nets.Add(net);
+                foreach (var s in layout.ByNet[net].Where(IsRouting)) gone.Add(s.Source);
+            }
+        foreach (var net in nets) gone.UnionWith(Hanging(layout, net, IsRouting, gone));
+
+        return new RepairPlan(board)
+        {
+            Clashes = clashes.Select(c =>
+            {
+                var remove = gone.Contains(c.A.Source) ? c.A : gone.Contains(c.B.Source) ? c.B : null;
+                var pair = new[] { remove, c.A, c.B }.Where(s => s?.Source is not IPcbPad).Select(s => s is null ? null : NetOf(s)).Where(n => n is not null && pairOf.ContainsKey(n)).Select(n => pairOf[n!].Name).FirstOrDefault();
+                var gap = Raw(Math.Max(c.Gap, 0));
+                return new RepairClash(c.A.Source, c.B.Source, c.A.Layer, c.At.ToCoordPoint(), gap, Raw(c.Required), remove?.Source,
+                    $"{LayoutBoard.Describe(c.A)} is {gap.ToMm():0.###} mm from {LayoutBoard.Describe(c.B)} on {layout.LayerName(c.A.Layer)}, not {Raw(c.Required).ToMm():0.###}"
+                    + (remove is null ? "; neither is routing that can go" : "")) { Pair = pair };
+            }).ToList(),
+            Remove = gone.ToList(), Pairs = pairs.Select(p => p.Name).ToList(),
+            Restore = restored.Where(r => !gone.Contains(r.Key)).Select(r => (r.Key, r.Value)).ToList(),
+            Nets = nets.Order(StringComparer.OrdinalIgnoreCase).ToList(),
+        };
+        static Coord Raw(double v) => Coord.FromRaw((int)Math.Round(v));
+    }
+
+    /// <summary>
+    /// Finds the routing that leads nowhere: tracks with an end that touches nothing of their net, what that leaves hanging in
+    /// turn, and vias that join nothing. Poured copper counts as something to touch.
+    /// </summary>
+    /// <param name="board">The board.</param>
+    /// <param name="nets">The nets to look at; null for all.</param>
+    /// <returns>The tracks, arcs and vias.</returns>
+    public static IReadOnlyList<object> FindDeadEnds(IPcbDocument board, IReadOnlyCollection<string>? nets = null)
+    {
+        var layout = new LayoutBoard(board, new BoardRules(board));
+        return (nets ?? layout.ByNet.Select(n => n.Key).ToList())
+            .SelectMany(n => Hanging(layout, n, s => s.Component is null && s.Zone is null && s.Source is IPcbTrack or IPcbArc or IPcbVia, new HashSet<object>(ReferenceEqualityComparer.Instance))).ToList();
+    }
+
+    /// <summary>Takes tracks, arcs and vias off a board.</summary>
+    /// <param name="board">The board.</param>
+    /// <param name="objects">The objects.</param>
+    public static void Take(IPcbDocument board, IEnumerable<object> objects)
+    {
+        foreach (var o in objects)
+            _ = o switch { IPcbTrack t => board.RemoveTrack(t), IPcbArc a => board.RemoveArc(a), IPcbVia v => board.RemoveVia(v), _ => false };
+    }
+
+    private static double Size(CopperShape s) => Math.Max(s.MaxX - s.MinX, s.MaxY - s.MinY);
+
+    // What of a net leads nowhere once some of it is gone.
+    private static List<object> Hanging(LayoutBoard layout, string net, Func<CopperShape, bool> mayGo, IReadOnlySet<object> gone)
+    {
+        var left = layout.ByNet[net].Where(s => !s.IsBareHole && !gone.Contains(s.Source)).ToList();
+        if (!left.Any(mayGo)) return [];
+        var index = new ShapeIndex(LayoutBoard.Millimetre);
+        foreach (var s in left) index.Add(s);
+        var bySource = left.GroupBy(s => s.Source, ReferenceEqualityComparer.Instance).ToDictionary(g => g.Key!, g => g.ToList(), ReferenceEqualityComparer.Instance);
+        var onPlane = layout.Planes.Values.Any(p => string.Equals(p, net, StringComparison.OrdinalIgnoreCase));
+
+        List<CopperShape> TouchedAt(CopperShape s, Pt at)
+        {
+            var tip = new CopperShape { Source = s.Source, Kind = s.Kind, Layer = s.Layer, Lines = [(at, at)], Radius = s.Radius }.Measure();
+            return index.Near(tip, s.Slack + 1).ToList().Where(o => !ReferenceEquals(o.Source, s.Source) && CopperShape.Gap(tip, o, s.Slack + o.Slack + 1).Gap <= s.Slack + o.Slack + 1).ToList();
+        }
+        bool Hangs(List<CopperShape> shapes)
+        {
+            if (shapes[0].Source is IPcbVia)
+                return !onPlane && shapes.Count(s => TouchedAt(s, s.Lines[0].A).Count > 0) < 2;
+            // The ends of a track, or of the lines an arc is made of.
+            var s = shapes[0];
+            return s.Lines.Length > 0 && (TouchedAt(s, s.Lines[0].A).Count == 0 || TouchedAt(s, s.Lines[^1].B).Count == 0);
+        }
+
+        var found = new List<object>();
+        var queue = new Queue<object>(bySource.Where(s => mayGo(s.Value[0])).Select(s => s.Key));
+        var waiting = new HashSet<object>(queue, ReferenceEqualityComparer.Instance);
+        while (queue.TryDequeue(out var o))
+        {
+            waiting.Remove(o);
+            if (!bySource.TryGetValue(o, out var shapes) || !Hangs(shapes)) continue;
+            found.Add(o);
+            bySource.Remove(o);
+            foreach (var s in shapes) index.Remove(s);
+            foreach (var s in shapes)
+                foreach (var next in index.Near(s, 2).ToList())
+                    if (mayGo(next) && waiting.Add(next.Source)) queue.Enqueue(next.Source);
+        }
+        return found;
+    }
+
+    // The net of each track, arc and via that has none, from the pads the copper it is joined to reaches, where those agree.
+    private static Dictionary<object, string> LostNets(LayoutBoard layout)
+    {
+        var lost = layout.Shapes.Where(s => s.Net is null && s.Component is null && s.Zone is null && !s.IsBareHole && s.Source is IPcbTrack or IPcbArc or IPcbVia).ToList();
+        var result = new Dictionary<object, string>(ReferenceEqualityComparer.Instance);
+        var bySource = lost.GroupBy(s => s.Source, ReferenceEqualityComparer.Instance).ToDictionary(g => g.Key!, g => g.ToList(), ReferenceEqualityComparer.Instance);
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var start in bySource.Keys)
+        {
+            if (!seen.Add(start)) continue;
+            var group = new List<object> { start };
+            var nets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < group.Count; i++)
+                foreach (var s in bySource[group[i]])
+                    foreach (var other in layout.Index.Near(s, s.Slack + 1).ToList())
+                    {
+                        if (ReferenceEquals(other.Source, s.Source) || CopperShape.Gap(s, other, s.Slack + other.Slack + 1).Gap > s.Slack + other.Slack + 1) continue;
+                        if (other.Net is null) { if (bySource.ContainsKey(other.Source) && seen.Add(other.Source)) group.Add(other.Source); }
+                        else if (other.Zone is null) nets.Add(other.Net);
+                    }
+            if (nets.Count == 1) foreach (var o in group) result[o] = nets.First();
+        }
+        return result;
+    }
+}
