@@ -74,4 +74,45 @@ public sealed class TautPathTests
             [new(new Pt(0, 200), 200, 1, new Pt(0, -200), 0), new(new Pt(0, -200), 200, -1, new Pt(0, 200), 0)]);
         Assert.All(way.Zip(way.Skip(1)), s => Assert.All(new[] { new Pt(0, 200), new Pt(0, -200) }, p => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, p, p).D > 199, string.Join(" ", way))));
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void A_gate_passed_while_going_round_a_peg_is_not_missed(int side)
+    {
+        // Out of a pad beside others: round the corner of the next one, by when it is through the gate at its own corner already.
+        Pt P(double x, double y) => new(x * 100, y * side * 100);
+        TautPath.Peg At(double x, double y, double distance, int way, double ax, double ay, int gate) => new(P(x, y), distance * 100, way * side, P(ax, ay), gate);
+        var way = TautPath.Find(P(1815, 1097), P(323, 182),
+        [
+            At(2000, 999, 0, 1, 1085, 680, 0), At(1085, 680, 450, -1, 2000, 999, 0), At(2000, 999, 0, 1, 1085, 335, 1), At(1085, 335, 0, -1, 2000, 999, 1),
+            At(1085, 30, 0, 1, 1085, 335, 2), At(1085, 335, 0, -1, 1085, 30, 2),
+        ]);
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(CopperShape.SegmentDistance(s.First, s.Second, P(1085, 680), P(1085, 680)).D > 44900, string.Join(" ", way)));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void Corners_of_neighbours_that_lie_behind_do_not_lead_it_back(int side)
+    {
+        // Past a point, with one neighbour bent round that and another on the outside whose corners come a little earlier.
+        Pt P(double x, double y) => new(x * 100, y * side * 100);
+        var pegs = new List<TautPath.Peg>();
+        void Gate(double x, params (double X, double Y, int Way)[] corners)
+        {
+            var gate = pegs.Count == 0 ? 0 : pegs[^1].Gate + 1;
+            pegs.Add(new(P(4713, 5400), 10000, side, P(x, 0), gate));
+            pegs.Add(new(P(x, 0), 40000, -side, P(4713, 5400), gate));
+            foreach (var c in corners) pegs.Add(new(P(c.X, c.Y), 35000, c.Way * side, c.Way > 0 ? P(x, 0) : P(4713, 5400), gate, true));
+        }
+        Gate(1000);
+        Gate(2000, (4499, 5004, 1), (4534, 4987, 1), (4128, 4410, -1), (4177, 4381, -1), (4245, 4350, -1));
+        Gate(3000, (4572, 4972, 1), (4611, 4961, 1));
+        Gate(4000, (4652, 4954, 1), (4692, 4950, 1), (4469, 4277, -1), (4541, 4262, -1), (4615, 4254, -1));
+        Gate(5000);
+        Gate(6000);
+        var way = TautPath.Find(P(0, 7000), P(9000, 4600), pegs);
+        Assert.All(way.Zip(way.Skip(1)), s => Assert.True(s.Second.X > s.First.X, string.Join(" ", way)));
+    }
 }

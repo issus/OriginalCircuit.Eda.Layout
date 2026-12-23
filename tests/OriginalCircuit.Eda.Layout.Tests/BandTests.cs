@@ -227,14 +227,17 @@ public sealed class BandTests
         Assert.Contains(result.Tracks, t => t.Width == Mm(0.5) && Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()) > 30);
     }
 
-    [Fact]
-    public void A_ball_grid_is_led_out_to_a_connector()
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0.1, 0.3)]
+    [InlineData(0.35, 0.15)]
+    public void A_ball_grid_is_led_out_to_a_connector(double dx, double dy)
     {
         // Eight by eight balls, 0.8 mm apart, each to a pin of two rows beside it, in an order that suits neither.
         var board = new TestBoard(40, 30, 4);
         for (var i = 0; i < 64; i++)
         {
-            board.AddPad($"B{i}", 8 + i % 8 * 0.8, 12 + i / 8 * 0.8, 0.4, 0.4);
+            board.AddPad($"B{i}", 8 + dx + i % 8 * 0.8, 12 + dy + i / 8 * 0.8, 0.4, 0.4);
             board.AddPad($"B{i}", 30 + i % 2 * 2.5, 3 + i / 2 * 0.75, 1.5, 0.4);
         }
         board.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.TrackWidth or PcbRuleConstraint.Clearance);

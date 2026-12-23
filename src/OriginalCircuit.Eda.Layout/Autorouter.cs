@@ -192,6 +192,16 @@ public sealed partial class Autorouter
         List<NetPlan> Sorted(IEnumerable<NetPlan> nets) => nets.Select(n => n.Pair?.P ?? n).Distinct()
             .OrderBy(n => n.Pair is { } two ? Math.Min(two.P.Turn, two.N.Turn) : n.Turn).ThenBy(n => n.Pair is null).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList();
         var todo = Sorted(work.Where(n => Open(n).Count > 1));
+        // What is left may fit without moving anything. If not, what is there is only given up for something better.
+        Dictionary<NetPlan, List<Wiring>>? kept = null;
+        if (_options.Bands && todo.Count > 0)
+        {
+            Fill();
+            todo = Sorted(work.Where(n => Open(n).Count > 1));
+            kept = work.ToDictionary(n => n, n => n.Routes.ToList());
+            foreach (var net in todo) foreach (var n in Both(net)) n.Failures.Clear();
+        }
+        var open = Left();
         int pass = 0, conflicts = 0;
         var congestion = 2f;
         while (todo.Count > 0 || pass == 0)
@@ -234,6 +244,19 @@ public sealed partial class Autorouter
             congestion = Math.Min(congestion * 1.5f, 500);
         }
 
+        if (kept is not null && Left() >= open)
+        {
+            foreach (var (net, routes) in kept)
+            {
+                foreach (var r in net.Routes.Except(routes).ToList()) Remove(r);
+                foreach (var r in routes.Except(net.Routes).ToList()) Add(r);
+                net.Failures.Clear();
+                FindIslands(net);
+            }
+            todo = Sorted(work.Where(n => Open(n).Count > 1));
+            Fill();
+        }
+
         foreach (var net in work) Straighten(net);
         foreach (var net in work) Widen(net);
         foreach (var net in _nets.Values) net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
@@ -250,6 +273,16 @@ public sealed partial class Autorouter
             Pairs = _pairs.Where(p => p.P.Routes.Concat(p.N.Routes).Any(r => r.Originals is null)).Select(Report).ToList(),
             Removed = lost, OpenBefore = before, OpenAfter = _nets.Values.Sum(n => Math.Max(0, Open(n).Count - 1)),
         };
+
+        static NetPlan[] Both(NetPlan net) => net.Pair is { } pair ? [pair.P, pair.N] : [net];
+        int Left() => work.Sum(n => Math.Max(0, Open(n).Count - 1));
+        // Joins what can be with everything else where it is.
+        void Fill()
+        {
+            _keepAll = true;
+            foreach (var net in todo) JoinAll(net, 0);
+            _keepAll = false;
+        }
     }
 
     // Takes the tracks and vias that may move as routes of ours: what lies joined between pads is one.
