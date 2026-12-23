@@ -316,6 +316,13 @@ public sealed class BoardRules
     /// <summary>The least copper round a net's via holes; null when no rule says.</summary>
     internal Coord? AnnularRing(string net) => First<PcbRuleConstraint.AnnularRing>(new Subject(PcbScopeTest.Via, net, 0))?.Width;
 
+    // The rules that are in force.
+    internal IReadOnlyList<PcbDesignRule> InForce => _rules;
+
+    // The sizes the hole of a via or pad may have, with the rule that says so.
+    internal (PcbRuleConstraint.HoleSize Size, string Rule)? HoleSize(PcbScopeTest kind, string? net) =>
+        RuleFor<PcbRuleConstraint.HoleSize>(new Subject(kind, net, 0)) is { Constraint: PcbRuleConstraint.HoleSize size } rule ? (size, rule.Name) : null;
+
     /// <summary>Whether a net may be routed on a layer.</summary>
     /// <param name="net">The net.</param>
     /// <param name="layer">The layer's id.</param>

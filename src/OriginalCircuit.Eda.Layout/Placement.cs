@@ -144,7 +144,7 @@ public sealed class BoardPlacement
     }
 
     // A move without stretching: mirrored left to right first when asked, then turned, both about a point, then shifted.
-    private readonly record struct Move(Pt About, bool Mirror, double Degrees, Pt Shift)
+    internal readonly record struct Move(Pt About, bool Mirror, double Degrees, Pt Shift)
     {
         public Pt Of(Pt p)
         {
@@ -219,6 +219,30 @@ public sealed class BoardPlacement
     public IReadOnlyList<PlacementFinding> Try(IPcbComponent component, PartPose pose) =>
         Examine(Moved(Of(component), MoveTo(Of(component).Pose, pose), pose), o => ReferenceEquals(o, component), null).ToList();
 
+    /// <summary>Finds the nearest place to the one asked for where a component hits nothing.</summary>
+    /// <param name="component">The component.</param>
+    /// <param name="pose">Where it would best stand.</param>
+    /// <param name="within">How far from there to look.</param>
+    /// <returns>The pose, turned as asked; null when there is no room that near.</returns>
+    public PartPose? NearestFit(IPcbComponent component, PartPose pose, Coord within)
+    {
+        if (Try(component, pose).Count == 0) return pose;
+        foreach (var at in Around(pose.Location, Coord.FromMm(0.1), within))
+            if (Try(component, pose with { Location = at }) is { Count: 0 }) return pose with { Location = at };
+        return null;
+    }
+
+    // Places round one, the nearest first.
+    internal static IEnumerable<CoordPoint> Around(CoordPoint centre, Coord step, Coord within)
+    {
+        for (var ring = 1; ring * (long)step.ToRaw() <= within.ToRaw(); ring++)
+        {
+            var count = 8 * Math.Max(1, (ring * 6 + 7) / 8);   // straight along the axes among them
+            for (var i = 0; i < count; i++)
+                yield return (Pt.Of(centre) + new Pt(ring * (double)step.ToRaw(), 0).Rotate(360.0 * i / count)).ToCoordPoint();
+        }
+    }
+
     /// <summary>Moves a component on the board. What it was joined to stays behind; see <see cref="RoutingRepair"/>.</summary>
     /// <param name="component">The component.</param>
     /// <param name="pose">Where it is to stand.</param>
@@ -226,10 +250,15 @@ public sealed class BoardPlacement
     {
         var part = Of(component);
         var moved = Moved(part, MoveTo(part.Pose, pose), pose);
-        if (pose.Side != part.Pose.Side) component.Flip();
-        if (Math.IEEERemainder(pose.Rotation - component.Rotation, 360) is var turn && Math.Abs(turn) > 1e-9) component.RotateBy(turn);
-        component.MoveTo(pose.Location);
+        Put(component, part.Pose, pose);
         Replace(part, moved);
+    }
+
+    internal static void Put(IPcbComponent component, PartPose from, PartPose to)
+    {
+        if (to.Side != from.Side) component.Flip();
+        if (Math.IEEERemainder(to.Rotation - component.Rotation, 360) is var turn && Math.Abs(turn) > 1e-9) component.RotateBy(turn);
+        component.MoveTo(to.Location);
     }
 
     private void Replace(Part old, Part moved)
@@ -385,6 +414,80 @@ public sealed class BoardPlacement
 
         List<CopperShape> Touching(CopperShape s) => _board.Index.Near(s, 1).ToList().Where(o => !ReferenceEquals(o.Source, s.Source) && !o.IsBareHole
             && string.Equals(o.Net, s.Net, StringComparison.OrdinalIgnoreCase) && CopperShape.Gap(s, o, s.Slack + o.Slack + 1).Gap <= s.Slack + o.Slack + 1).ToList();
+    }
+
+    // The routing that belongs to a block of parts: what joins only them, and what joins no pad at all and lies on their ground,
+    // such as stitching vias.
+    internal List<CopperShape> BlockCopper(IReadOnlyCollection<IPcbComponent> block)
+    {
+        var group = block.ToHashSet<IPcbComponent>(ReferenceEqualityComparer.Instance);
+        var result = OwnCopper(group);
+        if (GroundOf(block) is not { } ground) return result;
+        static bool IsRouting(CopperShape s) => s.Component is null && s.Zone is null && !s.IsBareHole && s.Source is IPcbTrack or IPcbArc or IPcbVia;
+        var bySource = _board.Shapes.Where(IsRouting).ToLookup(s => s.Source, (IEqualityComparer<object>)ReferenceEqualityComparer.Instance);
+        var seen = result.Select(s => s.Source).ToHashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var start in _board.Shapes.Where(s => IsRouting(s) && Within(s)).ToList())
+        {
+            if (!seen.Add(start.Source)) continue;
+            var piece = new List<object> { start.Source };
+            var own = true;
+            for (var i = 0; i < piece.Count; i++)
+                foreach (var s in bySource[piece[i]])
+                {
+                    own &= Within(s);
+                    foreach (var o in _board.Index.Near(s, 1).ToList())
+                    {
+                        if (ReferenceEquals(o.Source, s.Source) || o.IsBareHole || o.Zone is not null || !string.Equals(o.Net, s.Net, StringComparison.OrdinalIgnoreCase)
+                            || CopperShape.Gap(s, o, s.Slack + o.Slack + 1).Gap > s.Slack + o.Slack + 1) continue;
+                        if (!IsRouting(o)) own = false;
+                        else if (seen.Add(o.Source)) piece.Add(o.Source);
+                    }
+                }
+            if (own) result.AddRange(piece.SelectMany(p => bySource[p]));
+        }
+        return result;
+
+        bool Within(CopperShape s) => s.Lines.Length > 0 && s.Lines.All(l => ground.Contains(l.A) && ground.Contains(l.B));
+    }
+
+    // The ground a block of parts covers, with what lies between them.
+    internal CopperArea? GroundOf(IReadOnlyCollection<IPcbComponent> block) =>
+        Hull(block.SelectMany(c => Of(c).Courtyard).SelectMany(a => a.Outer)) is { Length: >= 3 } hull ? new CopperArea(hull) : null;
+
+    internal LayoutBoard Board => _board;
+
+    // The move that takes a part from one pose to another.
+    internal static Move Between(PartPose from, PartPose to) => MoveTo(from, to);
+
+    // Takes parts as moved and copper as laid, in this reading of the board and not on the board itself.
+    internal void Pretend(IEnumerable<(IPcbComponent Part, PartPose Pose)> moves, IEnumerable<CopperShape> copper, IEnumerable<PcbHole> holes)
+    {
+        foreach (var (c, pose) in moves)
+        {
+            var part = Of(c);
+            Replace(part, Moved(part, MoveTo(part.Pose, pose), pose));
+        }
+        foreach (var s in copper)
+        {
+            _board.Index.Add(s);
+            _board.Shapes.Add(s);
+        }
+        _loose.AddRange(holes.Select(h => (h, Pt.Of(h.Start), Pt.Of(h.End))));
+    }
+
+    // What is wrong with a part where it is taken to be, some parts and copper left out of it.
+    internal IEnumerable<PlacementFinding> Examine(IPcbComponent component, Func<IPcbComponent, bool> skip, Func<object, bool> gone) => Examine(Of(component), skip, gone);
+
+    // What a piece of copper is too near, some objects left out.
+    internal IEnumerable<PlacementFinding> Examine(CopperShape s, Func<object, bool> skip)
+    {
+        foreach (var o in _board.Index.Near(s, _rules.LargestClearance).ToList())
+            if (o.Zone is null && !skip(o.Source) && ClearanceCheck.Differ(s, o) && Nearness(s, o) is var (gap, required, at))
+                yield return new PlacementFinding(PlacementFindingKind.OnCopper, o.Component, o.Source, at.ToCoordPoint(), Whole(gap), Whole(required),
+                    $"{LayoutBoard.Describe(s)} would be {Mm(gap)} mm from {LayoutBoard.Describe(o)} on {_board.LayerName(s.Layer)}, not {Mm(required)}");
+        if (!_board.HasRoomFor(s))
+            yield return new PlacementFinding(PlacementFindingKind.OffBoard, null, null, s.Lines[0].A.ToCoordPoint(), Coord.Zero, Coord.Zero,
+                $"{LayoutBoard.Describe(s)} on {_board.LayerName(s.Layer)} would be off the board, too near its edge or in a keepout");
     }
 
     /// <summary>

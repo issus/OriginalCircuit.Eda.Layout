@@ -80,6 +80,7 @@ internal sealed class TestBoard : IPcbDocument
         public Coord Height { get; set; }
         public int Layer { get; private set; } = 1;
         public string? Designator { get; }
+        public IReadOnlyList<string> SchematicPath { get; init; } = [];
         public CoordPoint Location { get; private set; }
         public double Rotation { get; private set; }
         public IReadOnlyList<IReadOnlyList<CoordPoint>> Courtyard => _courtyard;
@@ -139,9 +140,9 @@ internal sealed class TestBoard : IPcbDocument
 
     public List<Part> PartList { get; } = [];
 
-    public Part AddPart(string designator, double x, double y)
+    public Part AddPart(string designator, double x, double y, params string[] path)
     {
-        var part = new Part(designator, P(x, y), Layers[^1].Id);
+        var part = new Part(designator, P(x, y), Layers[^1].Id) { SchematicPath = path };
         PartList.Add(part);
         return part;
     }
@@ -202,6 +203,7 @@ internal sealed class TestBoard : IPcbDocument
 
     public IReadOnlyList<PcbLayerInfo> Layers { get; set; }
     public PcbOutline? Outline { get; set; }
+    public CoordPoint Origin { get; set; }
     public List<PcbStackLayerInfo> StackupList { get; } = [];
     public List<PcbImpedanceProfile> Profiles { get; } = [];
     public IReadOnlyList<PcbStackLayerInfo> Stackup => StackupList;
@@ -274,7 +276,7 @@ internal sealed class TestBoard : IPcbDocument
         return t;
     }
 
-    public IPcbVia CreateVia(CoordPoint location, Coord diameter, Coord holeSize, int startLayer, int endLayer, string? netName = null)
+    public IPcbVia CreateVia(CoordPoint location, Coord diameter, Coord holeSize, int startLayer, int endLayer, string? netName = null, IPcbVia? like = null)
     {
         var v = new Via { Location = location, Diameter = diameter, HoleSize = holeSize, StartLayer = startLayer, EndLayer = endLayer, NetName = netName };
         ViaList.Add(v);
@@ -292,7 +294,26 @@ internal sealed class TestBoard : IPcbDocument
     public IPcbDifferentialPair CreateDifferentialPair(string name, string positiveNetName, string negativeNetName) => throw new NotSupportedException();
     public void AddClass(PcbClass pcbClass) => ClassList.Add(pcbClass);
     public void SetOutline(PcbOutline outline) => Outline = outline;
-    public IPcbZone CreateZone(IReadOnlyList<PcbOutlineEdge> outline, int layer, string? netName = null, string? name = null, int pourOrder = 0) => throw new NotSupportedException();
+    public IPcbZone CreateZone(IReadOnlyList<PcbOutlineEdge> outline, int layer, string? netName = null, string? name = null, int pourOrder = 0, IPcbZone? like = null)
+    {
+        var zone = new Zone(name, netName, [layer], outline, pourOrder);
+        ZoneList.Add(zone);
+        return zone;
+    }
+
+    public bool RemoveZone(IPcbZone zone)
+    {
+        Poured.RemoveAll(p => ReferenceEquals(p.Zone, zone));
+        return ZoneList.RemoveAll(z => ReferenceEquals(z, zone)) > 0;
+    }
+
+    public void ChangeDesignRule(string name, PcbRuleConstraint constraint)
+    {
+        var at = Rules.FindIndex(r => r.Name == name && r.Constraint.GetType() == constraint.GetType());
+        if (at < 0) throw new ArgumentException($"no rule {name}");
+        Rules[at] = Rules[at] with { Constraint = constraint };
+    }
+
     public void CreateKeepout(IReadOnlyList<CoordPoint> outline, IReadOnlyList<int> layers, bool blocksTracks = true, bool blocksVias = true, bool blocksPours = true) => throw new NotSupportedException();
     public void AddDesignRule(PcbDesignRule rule) => Rules.Add(rule);
     public bool RemoveDesignRule(string name) => Rules.RemoveAll(r => r.Name == name) > 0;
