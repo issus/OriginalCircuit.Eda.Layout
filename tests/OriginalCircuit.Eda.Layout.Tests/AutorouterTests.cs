@@ -263,6 +263,41 @@ public sealed class AutorouterTests
     }
 
     [Fact]
+    public void A_net_its_pour_keeps_leaving_is_joined_without_it()
+    {
+        var board = new TestBoard(20, 20, 1);
+        board.AddPad("A", 3, 10);
+        board.AddPad("A", 17, 10);
+        // The pour reaches from the pad on the right to 1 mm short of the track that is to meet it, wherever that ends.
+        void Pour()
+        {
+            board.Poured.Clear();
+            var x = Math.Min(16.0, board.TrackList.Select(t => Math.Max(t.Start.X.ToMm(), t.End.X.ToMm()) + 1).DefaultIfEmpty(8).Max());
+            board.Poured.Add(new PcbCopperShape(new object(), PcbScopeTest.Zone, 1, "A") { Areas = [new PcbCopperArea([P(x, 9.6), P(17.4, 9.6), P(17.4, 10.4), P(x, 10.4)], [])] });
+        }
+
+        var rounds = Autorouter.RouteAndPour(board, Pour);
+
+        Assert.InRange(rounds.Count, 2, 3);
+        Assert.Single(BoardConnectivity.Find(board)["A"]);
+    }
+
+    [Fact]
+    public void Where_routing_had_to_make_way_before_is_dearer()
+    {
+        var board = new TestBoard(20, 20, 1);
+        board.AddPad("A", 3, 10);
+        board.AddPad("A", 17, 10);
+        board.AddPad("B", 10, 10.2, 1, 4);   // a little nearer to go round below
+        RoutingResult Route(IReadOnlyList<object> fought) => new Autorouter(board, new RoutingOptions { Fought = fought }).Route();
+        var laid = Route([]).Apply(board);
+        RoutingRepair.Take(board, laid);
+
+        Assert.True(Route([]).Tracks.Min(t => t.End.Y.ToMm()) < 9);
+        Assert.True(Route(Enumerable.Repeat(laid, 3).SelectMany(o => o).ToList()).Tracks.Max(t => t.End.Y.ToMm()) > 11);
+    }
+
+    [Fact]
     public void What_is_not_in_the_way_does_not_move()
     {
         var board = new TestBoard(20, 20);

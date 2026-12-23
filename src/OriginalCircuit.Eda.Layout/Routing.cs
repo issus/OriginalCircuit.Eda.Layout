@@ -58,6 +58,12 @@ public sealed record RoutingOptions
     /// </summary>
     public bool MakeWay { get; init; }
 
+    // The nets to join between pads, tracks and vias where there is a way, and not by their poured copper.
+    internal IReadOnlySet<string>? Firm { get; init; }
+
+    // Tracks and vias that had to make way before, as often as they had to: where they were is dearer.
+    internal IReadOnlyList<object> Fought { get; init; } = [];
+
     /// <summary>What to do otherwise for some nets; null, or a null answer, for nothing. See also <see cref="Areas"/>.</summary>
     public Func<string, NetRouting?>? ForNet { get; init; }
 

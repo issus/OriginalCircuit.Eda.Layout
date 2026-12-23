@@ -48,7 +48,8 @@ var rounds = Autorouter.RouteAndPour(board, pour: () => altiumBoard.PourAll());
 ```
 
 Each round may move what the ones before it laid. With `MakeWay` it may also move what was on the board before and walls a
-connection in, as long as fewer are then left open. Inner layers that one net's copper mostly fills are not routed on; name `Layers`
+connection in, as long as fewer are then left open. A net that comes apart again when it is poured is next joined between its
+pads, tracks and vias, which no pour can undo. Inner layers that one net's copper mostly fills are not routed on; name `Layers`
 to choose yourself.
 
 ## Checks

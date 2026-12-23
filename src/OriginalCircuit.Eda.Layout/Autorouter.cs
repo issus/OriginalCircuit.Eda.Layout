@@ -97,6 +97,14 @@ public sealed partial class Autorouter
         _gridHeight = (int)Math.Ceiling((maxY - _origin.Y) / _pitch) + 1;
         _search = new GridSearch(_pitch, _origin, _gridWidth, _gridHeight);
         foreach (var layer in _nets.Values.SelectMany(n => n.Layers).Union(_layers)) _history[layer] = new float[((_gridWidth + 1) / 2) * ((_gridHeight + 1) / 2 + 1)];
+        foreach (var o in _options.Fought)
+        {
+            if (o is IPcbVia v) foreach (var layer in _history.Keys) Bump(layer, Pt.Of(v.Location), 1);
+            if (o is not IPcbTrack t) continue;
+            var (a, b) = (Pt.Of(t.Start), Pt.Of(t.End));
+            var steps = (int)Math.Ceiling(Distance(a, b) / (2 * _pitch));
+            for (var i = 0; i <= steps; i++) Bump(t.Layer, steps == 0 ? a : new Pt(a.X + (b.X - a.X) * i / steps, a.Y + (b.Y - a.Y) * i / steps), 1);
+        }
     }
 
     // The signal layers, less inner ones most of whose area one net's copper fills: those are planes in all but name.
@@ -214,12 +222,17 @@ public sealed partial class Autorouter
 
         foreach (var net in work) Straighten(net);
         var made = work.SelectMany(n => n.Routes).Where(r => r.Originals is null).ToList();
+        var lost = lifted.Where(r => !r.Net.Routes.Contains(r)).SelectMany(r => r.Originals!).ToList();
+        // What is there already need not be laid again.
+        var gone = new HashSet<object>(lost, ReferenceEqualityComparer.Instance);
+        var there = _document.Tracks.Where(t => !gone.Contains(t)).Select(t => (t.NetName, t.Layer, t.Start, t.End, t.Width)).ToHashSet();
         var tracks = made.SelectMany(r => r.Runs.SelectMany(run => run.Points.Zip(run.Points.Skip(1))
-            .Select(s => new RoutedTrack(r.Net.Net, run.Layer, s.First.ToCoordPoint(), s.Second.ToCoordPoint(), Coord.FromRaw((int)Math.Round(run.Width)))))).ToList();
+            .Select(s => new RoutedTrack(r.Net.Net, run.Layer, s.First.ToCoordPoint(), s.Second.ToCoordPoint(), Coord.FromRaw((int)Math.Round(run.Width))))))
+            .Where(t => !there.Contains((t.NetName, t.Layer, t.Start, t.End, t.Width)) && !there.Contains((t.NetName, t.Layer, t.End, t.Start, t.Width))).ToList();
         return new RoutingResult(tracks, made.SelectMany(r => r.Vias).ToList(), skipped.Concat(work.SelectMany(n => n.Failures.Values)).ToList(), made.Count, pass)
         {
             Pairs = _pairs.Where(p => p.P.Routes.Concat(p.N.Routes).Any(r => r.Originals is null)).Select(Report).ToList(),
-            Removed = lifted.Where(r => !r.Net.Routes.Contains(r)).SelectMany(r => r.Originals!).ToList(),
+            Removed = lost,
         };
     }
 
@@ -279,6 +292,11 @@ public sealed partial class Autorouter
         var looseNets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pairNets = board.DifferentialPairs.SelectMany(p => new[] { p.PositiveNetName, p.NegativeNetName }).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var poured = board.Zones.Select(z => z.NetName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The nets joined so far. One that is open again was joined by copper its pour then took away: next time that is not
+        // what it is joined by, or two pours could cut each other up for ever.
+        var joined = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // What each round took out again: two nets that push each other out of one place would do so in every round.
+        var fought = new List<object>();
         var unjoined = int.MaxValue;
         pour();
         for (var round = 0; round < rounds; round++)
@@ -287,6 +305,8 @@ public sealed partial class Autorouter
             {
                 MayMove = o => MayMove(o) || loose.Contains(o) || NetOf(o) is { } net && looseNets.Contains(net),
                 Nets = options.Nets is null ? null : [.. options.Nets, .. looseNets, .. loose.Select(NetOf).OfType<string>()],
+                Firm = joined,
+                Fought = fought,
             }).Route(progress, cancellationToken);
             var more = options.MakeWay && Loosen(result.Failures);
             if (result.Removed.Any(o => !MayMove(o)) && result.Failures.Count >= unjoined)
@@ -303,7 +323,16 @@ public sealed partial class Autorouter
                 break;
             }
             laid.ExceptWith(result.Removed);
+            fought.AddRange(result.Removed);
             laid.UnionWith(result.Apply(board));
+            joined.UnionWith(result.Tracks.Select(t => t.NetName).Concat(result.Vias.Select(v => v.NetName)));
+            pour();
+        }
+        // What made way may have left ends that lead nowhere.
+        var ends = RoutingRepair.FindDeadEnds(board).Where(laid.Contains).ToList();
+        if (ends.Count > 0)
+        {
+            RoutingRepair.Take(board, ends);
             pour();
         }
         return results;
@@ -378,13 +407,24 @@ public sealed partial class Autorouter
 
     private bool Connect(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, float congestion, bool quiet = false)
     {
-        if (Find(net, source, others, congestion, quiet) is not { } found) return false;
+        if ((Firmly() ?? Find(net, source, others, congestion, quiet)) is not { } found) return false;
         Add(found.Route);
         // The way there may touch other pieces of the net as well.
         foreach (var touched in found.Touched) net.Islands.Remove(touched);
         net.Islands.Remove(source);
         net.Islands.Add([.. source, .. found.Route.Shapes, .. found.Touched.SelectMany(t => t)]);
         return true;
+
+        // A way that ends on neither side at poured copper.
+        (Wiring Route, List<List<CopperShape>> Touched)? Firmly()
+        {
+            if (_options.Firm?.Contains(net.Net) != true || _board.Planes.ContainsValue(net.Net)) return null;
+            static List<CopperShape> Solid(List<CopperShape> island) => island.Where(s => s.Kind != PcbScopeTest.Zone).ToList();
+            var (from, to) = (Solid(source), others.Select(Solid).Where(o => o.Count > 0).ToList());
+            if (from.Count == 0 || to.Count == 0 || Find(net, from, to, congestion, quiet: true) is not { } way) return null;
+            var touched = way.Touched.Where(t => !ReferenceEquals(t, source)).ToList();
+            return touched.Count == 0 ? null : (way.Route, touched);
+        }
     }
 
     private (Wiring Route, List<List<CopperShape>> Touched)? Find(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, float congestion, bool quiet)
