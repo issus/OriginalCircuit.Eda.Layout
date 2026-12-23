@@ -13,6 +13,12 @@ public sealed record FanOutOptions
     /// <summary>How far a via may be from its pad's centre.</summary>
     public Coord Reach { get; init; } = Coord.FromMm(1.5);
 
+    /// <summary>
+    /// Whether the vias may be in the pads. <see cref="Layout.ViaInPad.Freely"/> puts them in the middle of each, for boards made with
+    /// filled and capped vias, and beside it only where that is not possible. Otherwise they are beside.
+    /// </summary>
+    public ViaInPad ViaInPad { get; init; } = ViaInPad.LastResort;
+
     /// <summary>The pads to look at; null for all of the part's surface pads.</summary>
     public Func<IPcbPad, bool>? Pads { get; init; }
 }
@@ -119,6 +125,13 @@ public static class FanOut
                         places.Add((r * (1 + Off(angle) / 360) + (k % 3 == 0 ? 0 : step), at + new Pt(r, 0).Rotate(angle)));
                     }
                 string? why = null;
+                if (options.ViaInPad == ViaInPad.Freely && probe.Via(pad.Location, diameter, hole, net).Count == 0)
+                {
+                    var drop = new RoutedVia(net, pad.Location, diameter, hole, layout.Copper[0].Id, layout.Copper[^1].Id, true);
+                    probe.Add(drop);
+                    vias.Add(drop);
+                    return null;
+                }
                 foreach (var (_, place) in places.OrderBy(p => p.Cost))
                 {
                     var disc = new CopperShape { Source = pads, Kind = PcbScopeTest.Via, Layer = shape.Layer, Net = net, Lines = [(place, place)], Radius = diameter.ToRaw() / 2.0 }.Measure();

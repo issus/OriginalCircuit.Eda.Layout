@@ -136,4 +136,39 @@ public class PlanTests
         Assert.Empty(ClearanceCheck.Run(b));
         Assert.All(BoardConnectivity.Find(b).Values, i => Assert.Single(i));
     }
+
+    [Fact]
+    public void Vias_drop_from_the_pads_where_they_are_filled_and_the_result_tells_which()
+    {
+        // Pads walled in on their layer, on all sides.
+        TestBoard Boxed()
+        {
+            var b = new TestBoard(30, 20, 4);
+            foreach (var x in new[] { 6.0, 24 })
+            {
+                b.AddPad("A", x, 10, 0.6, 0.6);
+                foreach (var (dx, dy, w, h) in new[] { (0.0, 0.7, 2.0, 0.4), (0, -0.7, 2, 0.4), (0.7, 0, 0.4, 1), (-0.7, 0, 0.4, 1) }) b.AddPad("", x + dx, 10 + dy, w, h);
+            }
+            return b;
+        }
+        var b = Boxed();
+        Assert.NotEmpty(new Autorouter(b, new RoutingOptions { ViaInPad = ViaInPad.Never }).Route().Failures);
+        foreach (var bands in new[] { true, false })
+        {
+            var r = new Autorouter(b, new RoutingOptions { ViaInPad = ViaInPad.Freely, Bands = bands }).Route();
+            Assert.Empty(r.Failures);
+            Assert.Equal(2, r.Vias.Count);
+            Assert.All(r.Vias, v => Assert.True(v.TouchesPad));
+        }
+
+        var part = b.AddPart("U1", 15, 10);
+        var pad = b.AddPad(part, "GND", 0, 0, 0.6, 0.6);
+        b.AddPad("GND", 2, 2, 1, 1);
+        b.AddPad("GND", 28, 2, 1, 1);
+        b.AddZone("GND", 2, Box(0, 0, 30, 20));
+        var fan = FanOut.Plan(b, part, new FanOutOptions { ViaInPad = ViaInPad.Freely });
+        Assert.Equal((pad.Location, true), (Assert.Single(fan.Vias).Location, fan.Vias[0].TouchesPad));
+        Assert.Empty(fan.Tracks);
+        Assert.False(Assert.Single(FanOut.Plan(b, part).Vias).TouchesPad);
+    }
 }

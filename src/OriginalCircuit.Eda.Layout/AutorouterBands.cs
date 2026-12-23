@@ -34,6 +34,8 @@ public sealed partial class Autorouter
         public List<BandRoute> Routes { get; } = [];
         public Dictionary<(long, long), double> Sites { get; } = new();    // what a via costs there; infinity where none can be
         public HashSet<(long X, long Y)> Kept { get; } = [];  // where its vias were before it was taken up to be laid better
+        public HashSet<(long X, long Y)> InPads { get; } = [];                         // those of them that touch a pad of its
+        public List<(long X, long Y)> Drops { get; } = [];                            // the middles of its surface pads, where vias may be in them
         public bool OnlyKept;                                 // it may have none elsewhere
         public int Lost;                                     // how often it had to make way
         public int Unjoined { get; set; }                                             // how often a track could not be led through a joint on it
@@ -484,6 +486,7 @@ public sealed partial class Autorouter
                     var v = map.Insert((long)Math.Round(at.X), (long)Math.Round(at.Y));
                     if (!v.Owners.Any(o => ReferenceEquals(o.Shape, s))) v.Owners.Add(of);
                     piece.Add((slot, v));
+                    if (_options.ViaInPad == ViaInPad.Freely && s.Kind == PcbScopeTest.SmdPad) net.Drops.Add((v.X, v.Y));
                 }
             net.Pieces.Add(piece);
         }
@@ -960,6 +963,9 @@ public sealed partial class Autorouter
         foreach (var (x, y) in net.Kept)
             if (Sketch.Side(a, b, x, y) >= 0 && Sketch.Side(b, c, x, y) >= 0 && Sketch.Side(c, a, x, y) >= 0) yield return (x, y);
         if (net.OnlyKept) yield break;
+        // Straight down from its own pads, where that is as good as elsewhere.
+        foreach (var (x, y) in net.Drops)
+            if (Sketch.Side(a, b, x, y) >= 0 && Sketch.Side(b, c, x, y) >= 0 && Sketch.Side(c, a, x, y) >= 0) yield return (x, y);
         double size = net.Plan.ViaDiameter.ToRaw();
         if (Math.Max(Distance(a.At, b.At), Math.Max(Distance(b.At, c.At), Distance(c.At, a.At))) < size) yield break;
         yield return ((a.X + b.X + c.X) / 3, (a.Y + b.Y + c.Y) / 3);
@@ -986,6 +992,7 @@ public sealed partial class Autorouter
             {
                 if (_options.ViaInPad == ViaInPad.Never) return net.Sites[(x, y)] = double.PositiveInfinity;
                 cost += InPadCost;
+                net.InPads.Add((x, y));
             }
         }
         double hole = plan.ViaHole.ToRaw() / 2.0, gap = HoleGap(plan.Net);
@@ -1188,7 +1195,7 @@ public sealed partial class Autorouter
     private Dictionary<int, Sketch.Vertex> PutVia(BandRoute route, long x, long y, RoutedVia? there = null)
     {
         var plan = route.Net.Plan;
-        var via = there ?? new RoutedVia(plan.Net, new Pt(x, y).ToCoordPoint(), plan.ViaDiameter, plan.ViaHole, _board.Copper[0].Id, _board.Copper[^1].Id, Site(route.Net, x, y) > _options.ViaCost.ToMm() + 0.01);
+        var via = there ?? new RoutedVia(plan.Net, new Pt(x, y).ToCoordPoint(), plan.ViaDiameter, plan.ViaHole, _board.Copper[0].Id, _board.Copper[^1].Id, Site(route.Net, x, y) > 0 && route.Net.InPads.Contains((x, y)));
         var points = new List<(int, Sketch.Vertex, Obstacle)>();
         foreach (var layer in _board.Signal)
         {
