@@ -154,11 +154,11 @@ public sealed class RoutingReview
         var found = new List<(string, double, string)>();
         foreach (var group in NetGroup.Find(board, _rules).Where(g => g.IsFast))
         {
-            var layers = group.Nets.Select(n => (Net: n, On: LayersOf(_lengths.Net(n)))).Where(n => n.On.Length > 0).ToList();
+            var layers = group.Nets.Where(_rules.IsFast).Select(n => (Net: n, On: LayersOf(_lengths.Net(n)))).Where(n => n.On.Length > 0).ToList();
             var all = layers.SelectMany(n => n.On).Distinct().Count();
             if (all <= options.GroupLayers) continue;
             var name = $"{string.Join(" to ", group.Between)}";
-            found.Add((name, all, $"{layers.Count} nets of {name} are spread over {all} layers: " + string.Join("; ", layers.GroupBy(n => Layers(n.On)).OrderByDescending(g => g.Count()).Select(g => $"{g.Count()} on {g.Key}"))));
+            found.Add((name, all, $"{layers.Count} fast nets of {name} are spread over {all} layers: " + string.Join("; ", layers.GroupBy(n => Layers(n.On)).OrderByDescending(g => g.Count()).Select(g => $"{g.Count()} on {g.Key}"))));
         }
         Add(RoutingFlaw.SpreadGroup, found);
     }

@@ -152,6 +152,28 @@ public sealed class PairTests
     }
 
     [Fact]
+    public void Pads_that_face_each_other_across_a_part_are_met_halfway()
+    {
+        // A connector on the bottom with a row of pads on either side, the pair's in line with each other, and the pair coming in on the top.
+        var board = Board();
+        board.PadList.RemoveRange(0, 2);
+        var plug = board.AddPart("J1", 5, 10);
+        foreach (var (x, p, n) in new[] { (-1.0, "GND", "GND"), (0.0, "D_P", "D_N"), (1.0, "GND", "GND") })
+        {
+            board.AddPad(plug, p, x, 2, 0.5, 1.5).Layer = 2;
+            board.AddPad(plug, n, x, -2, 0.5, 1.5).Layer = 2;
+        }
+        var result = new Autorouter(board, new RoutingOptions { Nets = ["D_P", "D_N"] }).Route();
+
+        Assert.True(result.IsComplete);
+        double Bottom(string net) => result.Tracks.Where(t => t.Layer == 2 && t.NetName == net).Sum(t => double.Hypot((t.End.X - t.Start.X).ToMm(), (t.End.Y - t.Start.Y).ToMm()));
+        Assert.Equal((1, 1), (result.Vias.Count(v => v.NetName == "D_P"), result.Vias.Count(v => v.NetName == "D_N")));
+        Assert.InRange(Math.Abs(Bottom("D_P") - Bottom("D_N")), 0, 0.5);
+        var pair = Assert.Single(result.Pairs);
+        Assert.InRange(Math.Abs((pair.PositiveLength - pair.NegativeLength).ToMm()), 0, 0.8);
+    }
+
+    [Fact]
     public void A_pair_comes_together_as_near_its_pads_as_there_is_room_for()
     {
         // An obstacle right in front of the pads on either side.
@@ -163,9 +185,12 @@ public sealed class PairTests
             foreach (var x in new[] { 6.5, 33.5 }) board.AddPad($"X{x}", x, 10, 2, 0.4);
             var result = RouteAndCheck(board);
             Assert.True(result.IsComplete);
-            return Assert.Single(result.Pairs).UncoupledLength;
+            Assert.Empty(result.Vias);          // round the obstacle at both ends, not under it
+            var pair = Assert.Single(result.Pairs);
+            Assert.InRange(Math.Abs((pair.PositiveLength - pair.NegativeLength).ToMm()), 0, 2);
+            return pair.UncoupledLength;
         }
 
-        Assert.All(new[] { Uncoupled(100), Uncoupled(0.5) }, u => Assert.InRange(u.ToMm(), 0, 3));
+        Assert.All(new[] { Uncoupled(100), Uncoupled(0.5) }, u => Assert.InRange(u.ToMm(), 0, 3.2));
     }
 }

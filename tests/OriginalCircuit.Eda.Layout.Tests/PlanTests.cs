@@ -32,6 +32,47 @@ public class PlanTests
         Assert.Empty(b.Tracks);
     }
 
+    // Two parts with a bus of eight 50 ohm signals between them, and a wall on the top that all but two of them run into.
+    private static TestBoard Bus()
+    {
+        var b = new TestBoard(40, 20, 4);
+        var (u1, u2) = (b.AddPart("U1", 4, 10), b.AddPart("U2", 36, 10));
+        foreach (var part in new[] { u1, u2 })
+            for (var i = 0; i < 8; i++) b.AddPad(part, $"D{i}", 0, i - 3.5, 0.4, 0.4);
+        b.Rules.Insert(0, new PcbDesignRule("50R", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.2))) { Impedance = 50 }, new PcbRuleScope.All()));
+        return b;
+    }
+
+    private static double On(RoutingResult r, int layer) => r.Tracks.Where(t => t.Layer == layer).Sum(t => double.Hypot((t.End.X - t.Start.X).ToMm(), (t.End.Y - t.Start.Y).ToMm()));
+
+    [Fact]
+    public void Fast_signals_that_belong_together_keep_to_the_layers_planned_for_them()
+    {
+        var on = Enumerable.Range(0, 8).ToDictionary(i => $"D{i}", _ => (IReadOnlySet<int>)new HashSet<int> { 3 });
+
+        var free = new Autorouter(Bus(), new RoutingOptions { PlanFirst = false }).Route();
+        var led = new Autorouter(Bus(), new RoutingOptions { Planned = on }).Route();
+
+        Assert.True(free.IsComplete && led.IsComplete);
+        Assert.Equal((8 * 32, 0, 0), (Math.Round(On(free, 1)), Math.Round(On(free, 3)), free.Vias.Count));
+        Assert.Equal(16, led.Vias.Count);
+        Assert.InRange(On(led, 3), 8 * 28, 8 * 34);
+        Assert.InRange(On(led, 1), 0, 8 * 4);
+    }
+
+    [Fact]
+    public void A_bus_goes_down_as_a_whole_rather_than_the_part_that_has_to()
+    {
+        var b = Bus();
+        b.CreateKeepout([P(19, 0), P(21, 0), P(21, 17), P(19, 17)], [1]);     // on the top there is room for some of them only
+
+        var r = new Autorouter(b).Route();
+        r.Apply(b);
+
+        Assert.True(r.IsComplete);
+        Assert.Empty(RoutingReview.Of(b).Remarks.Where(m => m.Kind == RoutingFlaw.SpreadGroup).Select(m => m.Message));
+    }
+
     [Fact]
     public void A_slot_too_narrow_for_what_wants_through_is_told_with_how_much_fits()
     {

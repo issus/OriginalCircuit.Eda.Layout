@@ -26,6 +26,7 @@ public sealed partial class Autorouter
     private readonly IReadOnlyDictionary<int, LayerUse> _uses;
     private readonly IPcbDocument _document;
     private readonly List<PairPlan> _pairs = [];
+    private HashSet<string> _settled = [];   // nets whose new tracks stay where they are while others look for their ways
     private bool _keepAll;   // whether new tracks of other nets may no longer be crossed
     private CancellationToken _ct;
 
@@ -44,10 +45,10 @@ public sealed partial class Autorouter
     private sealed class NetPlan
     {
         public required string Net { get; init; }
-        public required int[] Layers { get; init; }                 // the layers it may be routed on
-        public required double[] Widths { get; init; }              // the width on each
-        public required double[] MinWidths { get; init; }
-        public double[]? Wished { get; init; }                      // what to make it where there is room in the end, if more
+        public required int[] Layers { get; set; }                  // the layers it may be routed on
+        public required double[] Widths { get; set; }               // the width on each
+        public required double[] MinWidths { get; set; }
+        public double[]? Wished { get; set; }                       // what to make it where there is room in the end, if more
         public required Coord ViaDiameter { get; init; }
         public required Coord ViaHole { get; init; }
         public List<Wiring> Routes { get; } = [];
@@ -197,6 +198,7 @@ public sealed partial class Autorouter
         }
 
         PlanPairs(work);
+        _planned = _options.Planned ?? (_options.PlanFirst ? PlanLayers(_document, _board, _options) : _planned);
         var lifted = work.SelectMany(n => n.Routes).ToList();
         int pass = 0, conflicts = 0;
         // Pairs first, since they need the most room, and what else is fast; then short nets, which have the fewest ways to go.
@@ -207,16 +209,29 @@ public sealed partial class Autorouter
         {
             var fresh = _history.ToDictionary(h => h.Key, h => (float[])h.Value.Clone());
             // What is not for bands first, and settled among itself: the bands go round it.
-            Negotiate(0.25, work.Where(n => n.Pair is not null || HasTolls(n)));
+            var led = work.Where(IsLed).ToList();
+            OnPlannedLayers(led, () =>
+            {
+                Negotiate(0.2, work.Where(n => n.Pair is not null));
+                RouteLed(led, Until(0.25), progress, nets => Negotiate(0.25, nets));
+            });
+            RouteLed(led, Until(0.3), progress, nets => Negotiate(0.3, nets));
+            // What is slow goes round those, unless that leaves something open.
+            _settled = led.Concat(work.Where(n => n.Pair is not null && n.IsFast)).Select(n => n.Net).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Negotiate(0.35, work.Where(HasTolls));
             RouteBands(work, Until(0.4), progress, relay: false);
             // What is left may fit without moving anything. If not, what is there is only given up for something better.
             Fill();
             var best = Keep();
             // For a few, what is near them can move.
-            if (best.Open > 0 && best.Open <= Math.Max(4, work.Count / 10))
+            foreach (var part in new[] { 0.5, 0.6 })
             {
-                Negotiate(0.6);
-                best = Better(best);
+                if (best.Open > 0 && best.Open <= Math.Max(4, work.Count / 10))
+                {
+                    Negotiate(part);
+                    best = Better(best);
+                }
+                _settled = [];
             }
             // For many, bands that push each other out one at a time get nowhere: all of it is done again on the grid, where everything
             // can be in everything's way at first and prices settle who gives way.
@@ -442,6 +457,8 @@ public sealed partial class Autorouter
         if (options.DropSupplies)
             laid.UnionWith(FanOut.Supplies(board, new FanOutOptions { ViaInPad = options.ViaInPad, SupplyWidth = options.SupplyWidth, Pads = p => options.Nets?.Contains(p.NetName!, StringComparer.OrdinalIgnoreCase) != false }).Apply(board));
         pour();
+        // One plan for all rounds, or what one laid by it the next would move.
+        if (options is { PlanFirst: true, Planned: null }) options = options with { Planned = PlanLayers(board, new LayoutBoard(board, new BoardRules(board, options.DefaultClearance)), options) };
         for (var round = 0; round < rounds; round++)
         {
             var result = new Autorouter(board, options with
@@ -643,7 +660,7 @@ public sealed partial class Autorouter
             if (others.Count == 1 && !others[0].Any(s => s.Kind == PcbScopeTest.Zone) && !double.IsPositiveInfinity(margin) && Prepare(net, others[0], [source], near.To, near.From, margin, net.MinWidths, out var back, out _)
                 && Search(back) < 0 && !_search.LeftWindow && Within(others[0])) break;
         }
-        int Search(List<(int, float)> from) => _search.Run(from, (float)ViaCost(net.Net), InPadCost, congestion, Across(), Along(), _ct);
+        int Search(List<(int, float)> from) => _search.Run(from, (float)ViaCost(net.Net), InPadCost, congestion, Across(net), Along(net), _ct);
         if (quiet) return null;
         if (Prepare(net, source, others, near.From, near.To, margins[1], net.MinWidths, out var again, out _)) Search(again);
         // Which end is walled in? The one from which less can be reached.
@@ -671,8 +688,8 @@ public sealed partial class Autorouter
     private float InPadCost => _options.ViaInPad == ViaInPad.LastResort ? 4 * (float)_options.ViaCost.ToMm() : 0;
 
     // Alternate layers prefer to run across and along the board, so that tracks on neighbouring layers cross. The outer ones run as they like.
-    private float[] Across() => _search.Layers.Select(l => Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 0 ? 1.3f : 1f).ToArray();
-    private float[] Along() => _search.Layers.Select(l => Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 1 ? 1.3f : 1f).ToArray();
+    private float[] Across(NetPlan net) => _search.Layers.Select(l => OnPlan(net, l) * (Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 0 ? 1.3f : 1f)).ToArray();
+    private float[] Along(NetPlan net) => _search.Layers.Select(l => OnPlan(net, l) * (Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 1 ? 1.3f : 1f)).ToArray();
 
     // Draws up the window for a connection, with where it starts and where it can end.
     private bool Prepare(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, CopperShape from, CopperShape to, double margin, double[] widths,
@@ -749,8 +766,7 @@ public sealed partial class Autorouter
                 var routed = ReferenceEquals(index, _routed) && !_keepAll;
                 foreach (var s in index.Near(layer, x0 - reach, y0 - reach, x1 + reach, y1 + reach))
                 {
-                    // The other half of a pair does not move while its legs are laid.
-                    var soft = routed;
+                    var soft = routed && (_settled.Count == 0 || s.Net is null || !_settled.Contains(s.Net));
                     var own = pair is null && Same(s.Net, net.Net);
                     if (s.Kind == PcbScopeTest.Zone && !_options.KeepClearOfZones) continue;
                     if (own && !s.IsBareHole)
@@ -775,7 +791,7 @@ public sealed partial class Autorouter
                 _search.MarkVia(GridSearch.Hard, [(Pt.Of(h.Start), Pt.Of(h.End))], [], holeRadius + h.Diameter.ToRaw() / 2.0 + betweenHoles - 1);
         foreach (var s in _routed.Near(_board.Signal[0], x0 - reach, y0 - reach, x1 + reach, y1 + reach))
             if (s.Source is RoutedVia v)
-                _search.MarkVia(_keepAll || Same(s.Net, net.Net) || pair is not null && Same(s.Net, pair.N.Net) ? GridSearch.Hard : GridSearch.Soft, s.Lines, [], holeRadius + v.HoleSize.ToRaw() / 2.0 + betweenHoles - 1);
+                _search.MarkVia(_keepAll || _settled.Contains(s.Net!) || Same(s.Net, net.Net) || pair is not null && Same(s.Net, pair.N.Net) ? GridSearch.Hard : GridSearch.Soft, s.Lines, [], holeRadius + v.HoleSize.ToRaw() / 2.0 + betweenHoles - 1);
     }
 
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);

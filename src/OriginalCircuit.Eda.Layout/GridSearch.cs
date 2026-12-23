@@ -9,7 +9,6 @@ internal sealed class Steering
     public required Func<int, int, float> Arrives { get; init; }   // the same for reaching a goal in one
     public required int TurnSteps { get; init; }   // within how many steps a way may turn by no more than a right angle
     public required int ViaSteps { get; init; }    // how many steps it goes straight on before and after a via
-    public required int EndSteps { get; init; }    // and from a start and up to a goal
     public required float BendCost { get; init; }  // what each eighth of a turn costs: a pair is not pulled taut afterwards
     public static (int X, int Y) Step(int direction) => GridSearch.StepOf(direction);
 }
@@ -272,7 +271,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
             int x = cell % Width, y = cell / Width;
             var g = _g[node];
             var from = _from[node];
-            if (steer is not null && _goal[node] != 0 && from < 8 && !IsNearVia(node, steer.ViaSteps, steer.EndSteps, from) && IsStraight(node, steer.EndSteps) && g + steer.Arrives(node, from) is var sum && sum < _g[finish])
+            if (steer is not null && _goal[node] != 0 && from < 8 && !IsNearVia(node, steer.ViaSteps, from) && !BendsBefore(node, steer.TurnSteps) && g + steer.Arrives(node, from) is var sum && sum < _g[finish])
             {
                 (_g[finish], arrived) = (sum, node);
                 _open.Enqueue(finish, sum);
@@ -296,7 +295,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
                 var bend = 0f;
                 if (steer is not null)
                 {
-                    if (from != 255 ? TurnsBack(node, d, steer.TurnSteps) || d != from && IsNearVia(node, steer.ViaSteps, steer.EndSteps, before) : float.IsPositiveInfinity(bend = steer.Leaves(node, d))) continue;
+                    if (from != 255 ? TurnsBack(node, d, steer.TurnSteps) || d != from && IsNearVia(node, steer.ViaSteps, before) : float.IsPositiveInfinity(bend = steer.Leaves(node, d))) continue;
                 }
                 if (before < 8)
                 {
@@ -338,31 +337,47 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         return -1;
     }
 
-    // Whether a step would head back within so many steps of the way to a node.
+    // Whether a step would head back within so many steps of the way to a node. The way may have bent where it began already.
     private bool TurnsBack(int node, int direction, int steps)
     {
-        for (var i = 0; i < steps && _from[node] is var from && from != 255; i++)
+        var first = direction;
+        for (var i = 0; i < steps && _from[node] is var from; i++)
         {
+            if (from == 255) return TurnOf(first, direction) > 1;
             if (from >= 16)
             {
                 node = (from - 16) * _cells + node % _cells;
                 continue;
             }
-            var turn = Math.Abs(from - direction);
-            if (Math.Min(turn, 8 - turn) > 2) return true;
+            if (TurnOf(from, direction) > 2) return true;
+            first = from;
             node -= Dx[from] + Dy[from] * Width;
         }
         return false;
     }
 
-    // Whether the way to a node came out of a via, or began, within so many steps, not counting one it is at.
-    private bool IsNearVia(int node, int steps, int endSteps, int from)
+    // Whether the way to a node turns by a right angle within the last so many steps: it may bend once more there.
+    private bool BendsBefore(int node, int steps)
+    {
+        var last = _from[node];
+        for (var i = 0; i < steps && _from[node] is < 8 and var from; i++)
+        {
+            if (TurnOf(from, last) > 1) return true;
+            node -= Dx[from] + Dy[from] * Width;
+        }
+        return false;
+    }
+
+    private static int TurnOf(int from, int to) => Math.Abs(from - to) is var turn && turn > 4 ? 8 - turn : turn;
+
+    // Whether the way to a node came out of a via within so many steps, not counting one it is at.
+    private bool IsNearVia(int node, int steps, int from)
     {
         if (from >= 8 || _from[node] >= 16) return false;
-        for (var i = 0; i < Math.Max(steps, endSteps); i++)
+        for (var i = 0; i < steps; i++)
         {
             var step = _from[node];
-            if (step >= 16) return step == 255 ? i < endSteps : i < steps;
+            if (step >= 16) return step != 255;
             node -= Dx[step] + Dy[step] * Width;
         }
         return false;
@@ -400,6 +415,18 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         if (x < 0 || y < 0 || x >= Width || y >= Height) return false;
         var (at, bit) = direction < 4 ? (node, 1 << direction) : (node + Dx[direction] + Dy[direction] * Width, 1 << (direction - 4));
         return (_hard[at] & bit) == 0;
+    }
+
+    // The nodes from one so many steps straight on, or null where something fixed is in the way.
+    public List<int>? Onward(int node, int direction, int steps)
+    {
+        var nodes = new List<int> { node };
+        for (var i = 0; i < steps; i++)
+        {
+            if (!IsOpen(node, direction)) return null;
+            nodes.Add(node += Dx[direction] + Dy[direction] * Width);
+        }
+        return nodes;
     }
 
     // The direction of the step from one node to the next.

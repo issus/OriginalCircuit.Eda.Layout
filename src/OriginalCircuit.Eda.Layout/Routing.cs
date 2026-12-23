@@ -124,6 +124,15 @@ public sealed record RoutingOptions
     /// </summary>
     public double GroundCutCost { get; init; } = 1.7;
 
+    /// <summary>
+    /// Whether to plan first where everything goes, as <see cref="BoardPlan"/> does, and to keep the fast signals that belong together
+    /// (see <see cref="NetGroup"/>) to the layers that has them on.
+    /// </summary>
+    public bool PlanFirst { get; init; } = true;
+
+    // The layers planned for fast nets, when that is done already.
+    internal IReadOnlyDictionary<string, IReadOnlySet<int>>? Planned { get; init; }
+
     /// <summary>When to stop improving and settle for what can be kept; null for no limit.</summary>
     public TimeSpan? TimeLimit { get; init; }
 }

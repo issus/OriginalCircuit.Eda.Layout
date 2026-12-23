@@ -333,23 +333,37 @@ public sealed class PowerPlan
             return _board.ByNet[net].Where(s => s.Layer == layer && s.Source is IPcbPad && s.Component is { } c && asked.Contains(c)).ToList();
         }
 
-        var switches = new[] { loop.Node, loop.Supply, loop.Return }.SelectMany(n => Pads(loop.Switches, n.Name)).ToList();
+        // A processor with a converter of its own has the same supply and ground on pads all over. Only those next to the ones that switch are the converter's.
+        var swings = Pads(loop.Switches, loop.Node.Name);
+        double within = _options.LoopWithin.ToRaw();
+        List<CopperShape> OfSwitches(string net)
+        {
+            var pads = Pads(loop.Switches, net);
+            if (pads.Count <= ManyPads || swings.Count == 0) return pads;
+            within = Math.Min(within, NearChip * LayoutBoard.Millimetre);
+            var nearest = pads.Min(p => Between(p, swings));
+            return pads.Where(p => Between(p, swings) <= Math.Max(2 * nearest, nearest + LayoutBoard.Millimetre)).ToList();
+        }
+        var (supplies, returns) = (OfSwitches(loop.Supply.Name), OfSwitches(loop.Return.Name));
+        List<CopperShape> switches = [.. swings, .. supplies, .. returns];
         if (switches.Count == 0) yield break;
-        double Away(CopperShape s) => switches.Min(o => double.Hypot(Math.Max(0, Math.Max(s.MinX - o.MaxX, o.MinX - s.MaxX)), Math.Max(0, Math.Max(s.MinY - o.MaxY, o.MinY - s.MaxY))));
+        static double Between(CopperShape s, List<CopperShape> others) => others.Min(o => double.Hypot(Math.Max(0, Math.Max(s.MinX - o.MaxX, o.MinX - s.MaxX)), Math.Max(0, Math.Max(s.MinY - o.MaxY, o.MinY - s.MaxY))));
         // All that is large on the net that swings carries its current, such as where a motor's wire goes; what is small only looks at it.
         var node = Pads(loop.Switches.Append(loop.Inductor), loop.Node.Name).Concat(_board.ByNet[loop.Node.Name].Where(s => s.Layer == layer && s.Source is IPcbPad && Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) >= LargePad * LayoutBoard.Millimetre));
-        var ends = new[]
-        {
-            (Net: loop.Node.Name, Pads: node, Reach: _options.NodeReach),
-            (loop.Supply.Name, Pads(loop.Switches.Concat(loop.Capacitors), loop.Supply.Name), _options.LoopReach),
-            (loop.Return.Name, Pads(loop.Switches.Concat(loop.Capacitors), loop.Return.Name), _options.LoopReach),
+        (string Net, IEnumerable<CopperShape> Pads, Coord Reach)[] ends =
+        [
+            (loop.Node.Name, node, _options.NodeReach),
+            (loop.Supply.Name, supplies.Concat(Pads(loop.Capacitors, loop.Supply.Name)), _options.LoopReach),
+            (loop.Return.Name, returns.Concat(Pads(loop.Capacitors, loop.Return.Name)), _options.LoopReach),
             (loop.Output?.Name ?? "", loop.Output is { } o ? Pads(loop.OutputCapacitors.Append(loop.Inductor).Append(loop.Shunt), o.Name) : [], _options.LoopReach),
-        };
+        ];
         foreach (var (net, pads, reach) in ends)
-            if (IsAsked(net) && pads.Where(s => Away(s) <= _options.LoopWithin.ToRaw()).ToHashSet() is { Count: > 1 } near) yield return new Want(net, near, reach.ToRaw());
+            if (IsAsked(net) && pads.Where(s => Between(s, switches) <= within).ToHashSet() is { Count: > 1 } near) yield return new Want(net, near, reach.ToRaw());
     }
 
     private const double LargePad = 1.2;
+    private const int ManyPads = 8;         // more of one net than this, and a part is no converter as a whole
+    private const double NearChip = 3;      // how far from such a part's pads its converter's capacitors may be, in millimetres
 
     private void PlanLoops(List<Want> wants, int layer)
     {

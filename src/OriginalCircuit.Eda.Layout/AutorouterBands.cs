@@ -130,10 +130,24 @@ public sealed partial class Autorouter
         }
     }
 
+    private bool IsBetween(NetPlan net, CopperArea area)
+    {
+        if (!_extents.TryGetValue(net, out var box))
+        {
+            var pads = _board.ByNet[net.Net].Where(s => s.Source is IPcbPad).ToList();
+            var by = LayoutBoard.Millimetre;
+            _extents[net] = box = pads.Count == 0 ? default : (pads.Min(s => s.MinX) - by, pads.Min(s => s.MinY) - by, pads.Max(s => s.MaxX) + by, pads.Max(s => s.MaxY) + by);
+        }
+        return area.Outer.Min(p => p.X) <= box.Right && area.Outer.Max(p => p.X) >= box.Left && area.Outer.Min(p => p.Y) <= box.Top && area.Outer.Max(p => p.Y) >= box.Bottom;
+    }
+
+    private readonly Dictionary<NetPlan, (double Left, double Bottom, double Right, double Top)> _extents = new(ReferenceEqualityComparer.Instance);
+
     // Where some places are dearer than others a band, pulled tight, would not keep to the cheap ones.
     // One in a bus keeps to that, though it may leave its reference.
     // What it pays for cutting pours is not meant: that only chooses the way.
-    private bool HasTolls(NetPlan net) => net.Layers.Any(l => OwnTolls(net.Net, l) is var own && (own.Areas.Count > 0 || own.OverGaps && Tolls(net.Net, l) is not null)) && (net.Bus is null || _options.Areas.Any(a => a.AppliesTo?.Invoke(net.Net) ?? true));
+    // Nor are areas nowhere near the straight way between its pads.
+    private bool HasTolls(NetPlan net) => net.Layers.Any(l => OwnTolls(net.Net, l) is var own && (own.Areas.Any(i => IsBetween(net, _areas![i].Outline)) || own.OverGaps && !IsLed(net) && Tolls(net.Net, l) is not null)) && (net.Bus is null || _options.Areas.Any(a => a.AppliesTo?.Invoke(net.Net) ?? true));
 
     // Lays every route again with the others where they are: the first ones went round things that have since moved.
     private void Improve(List<BandNet> nets)
@@ -687,7 +701,7 @@ public sealed partial class Autorouter
             few = few is not null && onto.Values.Sum(p => p.Count) <= 24 ? [.. few, .. onto.Values.SelectMany(p => p.Zip(p.Skip(1)))] : null;
         }
         var tolls = plan.Layers.Select(l => Tolls(plan.Net, l)).ToArray();
-        float[] across = plan.Layers.Select(l => Leaning(l, 0)).ToArray(), along = plan.Layers.Select(l => Leaning(l, 1)).ToArray();
+        float[] across = plan.Layers.Select(l => Leaning(l, 0) * OnPlan(plan, l)).ToArray(), along = plan.Layers.Select(l => Leaning(l, 1) * OnPlan(plan, l)).ToArray();
         double ToGo(Pt p)
         {
             if (few is not null) return few.Min(g => Distance(CopperShape.Closest(p, g.A, g.B), p)) / mm;

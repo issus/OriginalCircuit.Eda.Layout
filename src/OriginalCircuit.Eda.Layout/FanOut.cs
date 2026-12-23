@@ -103,6 +103,42 @@ public static class FanOut
         return rest with { Vias = [.. filled, .. rest.Vias] };
     }
 
+    private const double BeforeFastPad = 1.5 * LayoutBoard.Millimetre;   // how much farther off a via had better be than in front of one
+    private const double ExitLength = 2.5 * LayoutBoard.Millimetre;
+
+    // The way out of a fast net's pad: straight on from the part's middle, as wide as the pad.
+    private sealed record Exit(CopperShape Pad, Pt From, Pt To, double Half)
+    {
+        public bool IsNear(Pt at, double radius, CopperShape via, BoardRules rules) =>
+            Math.Abs(at.X - From.X) < 3 * ExitLength && Math.Abs(at.Y - From.Y) < 3 * ExitLength && !string.Equals(Pad.Net, via.Net, StringComparison.OrdinalIgnoreCase)
+            && CopperShape.SegmentDistance(at, at, From, To).D < Half + radius + rules.Clearance(via, Pad);
+    }
+
+    private static List<Exit> Exits(LayoutBoard layout)
+    {
+        var ways = new List<Exit>();
+        foreach (var part in layout.Board.Components.Where(c => c.Pads.Count > 2))
+        {
+            var fast = part.Pads.Where(p => p.NetName is { } n && p.HoleSize <= Coord.Zero && layout.Rules.IsFast(n)).ToList();
+            if (fast.Count == 0) continue;
+            var shapes = part.Pads.Select(p => Pt.Of(p.Location)).ToList();
+            var middle = new Pt((shapes.Min(p => p.X) + shapes.Max(p => p.X)) / 2, (shapes.Min(p => p.Y) + shapes.Max(p => p.Y)) / 2);
+            foreach (var pad in fast)
+            {
+                if (layout.ByNet[pad.NetName!].FirstOrDefault(s => ReferenceEquals(s.Source, pad)) is not { } shape) continue;
+                Pt at = Pt.Of(pad.Location), from = at - middle;
+                double w = shape.MaxX - shape.MinX, h = shape.MaxY - shape.MinY;
+                // Only long pads say which way they are left; the balls of a grid are left in between.
+                Pt way;
+                if (w > 1.5 * h) way = new Pt(from.X < 0 ? -1 : 1, 0);
+                else if (h > 1.5 * w) way = new Pt(0, from.Y < 0 ? -1 : 1);
+                else continue;
+                ways.Add(new Exit(shape, at, at + way * (Math.Max(w, h) / 2 + ExitLength), Math.Min(w, h) / 2));
+            }
+        }
+        return ways;
+    }
+
     // Vias in one pad nearer together than this share each other's heat and current, and only take its solder.
     private static readonly Coord StitchPitch = Coord.FromMm(1.1);
 
@@ -124,6 +160,7 @@ public static class FanOut
         var tracks = new List<RoutedTrack>();
         var vias = new List<RoutedVia>();
         var refused = new List<RefusedPad>();
+        var exits = Exits(layout);
         foreach (var part in parts)
         {
             var pads = part.Pads.Select(p => (Pad: p, Shape: p.NetName is { } n ? layout.ByNet[n].FirstOrDefault(s => ReferenceEquals(s.Source, p)) : null, At: Pt.Of(p.Location))).ToList();
@@ -182,6 +219,9 @@ public static class FanOut
                         var angle = k * 15.0;
                         places.Add((r * (1 + Off(angle) / 360) + (k % 3 == 0 ? 0 : step), at + new Pt(r, 0).Rotate(angle)));
                     }
+                // A via in front of a fast pad would send that net round it, or down through vias of its own.
+                var drawn = new CopperShape { Source = pads, Kind = PcbScopeTest.Via, Layer = shape.Layer, Net = net };
+                foreach (var i in Enumerable.Range(0, places.Count).Where(i => exits.Any(e => e.IsNear(places[i].At, diameter.ToRaw() / 2.0, drawn, layout.Rules)))) places[i] = (places[i].Cost + BeforeFastPad, places[i].At);
                 string? why = null;
                 if (options.ViaInPad == ViaInPad.Freely && probe.Via(pad.Location, diameter, hole, net).Count == 0)
                 {

@@ -1,3 +1,5 @@
+using OriginalCircuit.Eda.Enums;
+using OriginalCircuit.Eda.Models.Pcb;
 using Xunit;
 using static OriginalCircuit.Eda.Layout.Tests.TestBoard;
 
@@ -104,6 +106,9 @@ public class ReviewTests
         Across(board, 1);
         Across(board, 2, 3);
         Across(board, 3, 6);
+        // Slow ones that run with them may be where they like.
+        Assert.Empty(RoutingReview.Of(board, Wide).Remarks);
+        board.Rules.Insert(0, new PcbDesignRule("50R", new PcbRuleConstraint.TrackWidth(new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.2))) { Impedance = 50 }, new PcbRuleScope.Or(new PcbRuleScope.Test(PcbScopeTest.Net, "A2"), new PcbRuleScope.Test(PcbScopeTest.Net, "A3"))));
 
         var spread = Assert.Single(RoutingReview.Of(board, Wide).Remarks);
 

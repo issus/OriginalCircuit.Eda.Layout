@@ -53,6 +53,25 @@ public class SupplyTests
         Assert.DoesNotContain(FanOut.Supplies(b, new FanOutOptions { ViaInPad = ViaInPad.Never }).Vias, v => v.TouchesPad);
     }
 
+    [Fact]
+    public void A_supply_goes_down_beside_the_way_out_of_fast_pads_not_on_it()
+    {
+        // Ground between the two pads of a pair, on the right of a chip: its via belongs under the chip, not where the pair comes out.
+        var b = new TestBoard(40, 30, 4);
+        b.PairList.Add(new Pair("CK", "CK_P", "CK_N"));
+        var chip = b.AddPart("U1", 10, 15);
+        b.AddPad(chip, "CK_P", 3, 0.5, 1.2, 0.3);
+        b.AddPad(chip, "GND", 3, 0, 1.2, 0.3);
+        b.AddPad(chip, "CK_N", 3, -0.5, 1.2, 0.3);
+        foreach (var net in new[] { "CK_P", "CK_N", "GND", "GND" }) b.AddPad(net, 35, 5 + b.PadList.Count * 2);
+        b.AddZone("GND", 2, Box(0.5, 0.5, 39.5, 29.5));
+
+        var via = Assert.Single(FanOut.Supplies(b, new FanOutOptions { ViaInPad = ViaInPad.Never }).Vias);
+
+        Assert.InRange(via.Location.X.ToMm(), 10, 12.4);
+        Assert.InRange(via.Location.Y.ToMm(), 14, 16);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

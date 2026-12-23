@@ -74,7 +74,13 @@ public sealed partial class Autorouter
                 Draw(whole, widths, (pair.ViasApart + whole.ViaDiameter.ToRaw()) / 2, (pair.ViasApart + whole.ViaHole.ToRaw()) / 2,
                     Math.Min(a.Middle.X, b.Middle.X) - margin, Math.Min(a.Middle.Y, b.Middle.Y) - margin, Math.Max(a.Middle.X, b.Middle.X) + margin, Math.Max(a.Middle.Y, b.Middle.Y) + margin, pair);
                 var (from, to) = (Mouths(pair, a, sides, congestion), Mouths(pair, b, sides, congestion));
-                foreach (var node in to.Keys.Select(k => k.Node).Distinct()) _search.SetGoal(_search.Split(node).Slot, _search.Split(node).Cell);
+                // Both go straight on from a mouth for a bit, or the one on the inside of a bend there would have none of it left. The way is
+                // looked for between the ends of those bits, and may bend there.
+                var steps = EndSteps(sides);
+                Dictionary<int, List<Doorstep>> StepsOf(Dictionary<(int Node, int Direction, int Side), Mouth> mouths, int side) => mouths.Where(m => m.Key.Side == side)
+                    .Select(m => _search.Onward(m.Key.Node, m.Key.Direction, steps) is { } bit ? new Doorstep(m.Key, bit, m.Value.Cost + steps * _pitch / LayoutBoard.Millimetre * ((m.Key.Direction & 1) == 0 ? 1 : Math.Sqrt(2))) : null)
+                    .OfType<Doorstep>().GroupBy(g => g.Bit[^1]).ToDictionary(g => g.Key, g => g.ToList());
+                foreach (var side in new[] { 1, -1 }) foreach (var node in StepsOf(to, side).Keys) _search.SetGoal(_search.Split(node).Slot, _search.Split(node).Cell);
                 // What looked free may not be once the whole is drawn: then another way will do.
                 for (var tries = 0; tries < 4 && from.Count > 0 && to.Count > 0; tries++)
                 {
@@ -82,21 +88,21 @@ public sealed partial class Autorouter
                     foreach (var side in new[] { 1, -1 })
                     {
                         // The one on the left of a way out is on the right of the way in.
-                        var starts = from.Where(m => m.Key.Side == side).GroupBy(m => m.Key.Node).ToDictionary(g => g.Key, g => g.Min(m => m.Value.Cost));
-                        if (starts.Count == 0) continue;
-                        var end = _search.Run(starts.Select(s => (s.Key, (float)s.Value)), (float)ViaCost(pair.P.Net), InPadCost, congestion, Across(), Along(), _ct, new Steering
+                        var (outs, ins) = (StepsOf(from, side), StepsOf(to, -side));
+                        if (outs.Count == 0 || ins.Count == 0) continue;
+                        var starts = outs.ToDictionary(g => g.Key, g => g.Value.Min(m => m.Cost));
+                        var end = _search.Run(starts.Select(s => (s.Key, (float)s.Value)), (float)ViaCost(pair.P.Net), InPadCost, congestion, Across(pair.P), Along(pair.P), _ct, new Steering
                         {
-                            TurnSteps = (int)Math.Ceiling(1.5 * widths.Max() / _pitch), ViaSteps = ViaSteps(pair), EndSteps = EndSteps(sides), BendCost = PairBendCost,
-                            Leaves = (node, d) => from.TryGetValue((node, d, side), out var m) ? (float)(m.Cost - starts[node]) : float.PositiveInfinity,
-                            Arrives = (node, d) => to.TryGetValue((node, (d + 4) % 8, -side), out var m) ? (float)m.Cost : float.PositiveInfinity,
+                            TurnSteps = (int)Math.Ceiling(1.5 * widths.Max() / _pitch), ViaSteps = ViaSteps(pair), BendCost = PairBendCost,
+                            Leaves = (node, d) => (float)(Through(outs[node], d).Cost - starts[node]),
+                            Arrives = (node, d) => ins.TryGetValue(node, out var here) ? (float)Through(here, (d + 4) % 8).Cost : float.PositiveInfinity,
                         });
                         if (end < 0) continue;
                         var path = _search.PathTo(end);
                         if (path.Count < 2) continue;
-                        var (first, last) = ((path[0], _search.DirectionOf(path[0], path[1]), side), (path[^1], (_search.DirectionOf(path[^2], path[^1]) + 4) % 8, -side));
-                        if (!from.ContainsKey(first) || !to.ContainsKey(last)) continue;
-                        var cost = _search.CostOf(end) + to[last].Cost;
-                        if (best is null || cost < best.Value.Cost) best = (cost, path, first, last, side);
+                        var (first, last) = (Through(outs[path[0]], _search.DirectionOf(path[0], path[1])).Step!, Through(ins[path[^1]], _search.DirectionOf(path[^1], path[^2])));
+                        var cost = _search.CostOf(end) + last.Cost;
+                        if (best is null || cost < best.Value.Cost) best = (cost, [.. first.Bit, .. path.Skip(1), .. Enumerable.Reverse(last.Step!.Bit).Skip(1)], first.Mouth, last.Step.Mouth, side);
                     }
                     if (best is not { } found) break;
                     if (found.Cost >= most) return null;
@@ -108,6 +114,21 @@ public sealed partial class Autorouter
                 }
             }
         return null;
+    }
+
+    // A mouth with the bit straight on from it.
+    private sealed record Doorstep((int Node, int Direction, int Side) Mouth, List<int> Bit, double Cost);
+
+    // The best of some gates in one place to go on from in a direction.
+    private static (Doorstep? Step, double Cost) Through(List<Doorstep> gates, int direction)
+    {
+        (Doorstep? Step, double Cost) best = (null, double.PositiveInfinity);
+        foreach (var gate in gates)
+        {
+            var turn = Math.Abs(gate.Mouth.Direction - direction);
+            if (Math.Min(turn, 8 - turn) is var t && t <= 1 && gate.Cost + t * PairBendCost is var cost && cost < best.Cost) best = (gate, cost);
+        }
+        return best;
     }
 
     // A net's part of the way with its two legs.
@@ -222,15 +243,40 @@ public sealed partial class Autorouter
             return found;
         }
         var (ps, ns) = (Drops(pair.P, port.P), Drops(pair.N, port.N));
+        var tries = ps.SelectMany(p => ns.Select(n => (Cost: EndCost(p.Length, n.Length), Way: WayOf(Pt.Of(p.Way.Vias[0].Location) - Pt.Of(n.Way.Vias[0].Location)), Make: (Func<(Wiring P, Wiring N)?>)(() => (p.Way, n.Way))))).ToList();
+        // Or both side by side, each led there with a bend: pads that face each other across a part are best met halfway.
+        Pt a = Middle(port.P), b = Middle(port.N), middle = (a + b) * 0.5;
+        const double step = 0.25 * LayoutBoard.Millimetre;
+        var far = (int)Math.Ceiling(Math.Max(1.5 * LayoutBoard.Millimetre, Distance(a, b) / 2) / step);
+        for (var x = -far; x <= far; x++)
+            for (var y = -far; y <= far; y++)
+                for (var d = 0; d < 8; d++)
+                {
+                    var (dx, dy) = Steering.Step(d);
+                    var aside = Unit(new Pt(dx, dy)) * (pair.ViasApart / 2);
+                    var at = middle + new Pt(x * step, y * step);
+                    tries.Add((EndCost(Octile(a, at + aside), Octile(b, at - aside)), d, () => Led(pair.P, port.P, a, at + aside) is { } p && Led(pair.N, port.N, b, at - aside) is { } n ? (p, n) : null));
+                }
         var best = new Dictionary<int, (Leg, Leg, double)>();
-        foreach (var (p, n, cost) in ps.SelectMany(p => ns.Select(n => (p.Way, n.Way, Cost: EndCost(p.Length, n.Length)))).OrderBy(c => c.Cost))
+        foreach (var (cost, way, make) in tries.OrderBy(t => t.Cost))
         {
-            var across = Pt.Of(p.Vias[0].Location) - Pt.Of(n.Vias[0].Location);
-            var way = (int)Math.Round(Math.Atan2(across.Y, across.X) / (Math.PI / 4)) & 7;
-            if (best.ContainsKey(way) || Distance(across, default) < pair.ViasApart - 2 || TooNear(p, n)) continue;
+            if (best.ContainsKey(way)) { if (best.Count == 8) break; continue; }
+            if (make() is not var (p, n) || Distance(Pt.Of(p.Vias[0].Location), Pt.Of(n.Vias[0].Location)) < pair.ViasApart - 2 || TooNear(p, n)) continue;
             best[way] = (new Leg(p.Runs, p.Vias), new Leg(n.Runs, n.Vias), cost + ViaCost(pair.P.Net) + Crossing(p, congestion) + Crossing(n, congestion));
         }
         return best.Values.ToList();
+
+        static int WayOf(Pt across) => (int)Math.Round(Math.Atan2(across.Y, across.X) / (Math.PI / 4)) & 7;
+
+        // A via clear of its pad, and the way to it.
+        Wiring? Led(NetPlan net, CopperShape pad, Pt from, Pt at)
+        {
+            var disc = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net, Lines = [(at, at)], Radius = net.ViaDiameter.ToRaw() / 2.0 }.Measure();
+            if (CopperShape.Gap(disc, pad, LayoutBoard.Millimetre).Gap < 0.05 * LayoutBoard.Millimetre || !IsViaFree(net, at)) return null;
+            if (Lines(from, at, null).FirstOrDefault(l => IsFree(net, layer, l, width)) is not { } line) return null;
+            var via = new RoutedVia(net.Net, at.ToCoordPoint(), net.ViaDiameter, net.ViaHole, _board.Copper[0].Id, _board.Copper[^1].Id, false);
+            return Finish(new Wiring { Net = net, Runs = [(layer, line, width)], Vias = [via] });
+        }
     }
 
     private bool IsFree(NetPlan net, int layer, List<Pt> line, double width) => line.Zip(line.Skip(1)).All(s => Distance(s.First, s.Second) < 1 || Free(net, layer, s.First, s.Second, width));

@@ -144,6 +144,42 @@ public class PowerPlanTests
     }
 
     [Fact]
+    public void A_processors_own_converter_keeps_to_the_side_its_switch_is_on()
+    {
+        // A ball grid with supply and ground all over, that feeds its own core through a coil on its left.
+        var b = new TestBoard(40, 30, 4);
+        var chip = b.AddPart("IC1", 20, 15);
+        var list = new TestNetlist().With("IC1").With("L1", "2.2 uH").With("C1 C2", "10 uF");
+        List<string> supply = ["C1.1"], ground = ["C1.2", "C2.2"], swing = ["L1.1"], core = ["L1.2", "C2.1"];
+        for (var x = 0; x < 10; x++)
+            for (var y = 0; y < 10; y++)
+            {
+                var pin = x == 0 && y is 4 or 5 ? $"VLX{y}" : $"P{x}{y}";
+                var (net, pins) = pin[0] == 'V' ? ("VLX", swing) : (x + y) % 3 == 0 ? ("1V8", supply) : (x + y) % 3 == 1 ? ("GND", ground) : x is > 3 and < 6 ? ("VCORE", core) : ($"N{x}{y}", null);
+                b.AddPad(chip, net, (x - 4.5) * 0.8, (y - 4.5) * 0.8, 0.4, 0.4).Designator = pin;
+                pins?.Add($"IC1.{pin}");
+            }
+        var input = b.AddPart("C1", 13.5, 18);
+        b.AddPad(input, "1V8", 0, 0.8);
+        b.AddPad(input, "GND", 0, -0.8);
+        var coil = b.AddPart("L1", 11, 15);
+        b.AddPad(coil, "VLX", 1.5, 0, 1, 2);
+        b.AddPad(coil, "VCORE", -1.5, 0, 1, 2);
+        var output = b.AddPart("C2", 9, 11);
+        b.AddPad(output, "VCORE", 0, 0.8);
+        b.AddPad(output, "GND", 0, -0.8);
+        list.Wire("*1V8", string.Join(' ', supply)).Wire("*GND", string.Join(' ', ground)).Wire("VLX", string.Join(' ', swing)).Wire("*VCORE", string.Join(' ', core));
+        var intent = DesignIntent.Read(list);
+        Assert.Single(intent.Loops);
+
+        var loop = Plan(b, intent).Areas.Where(a => a.Use == PowerAreaUse.Loop).ToList();
+
+        Assert.Contains("VLX", loop.Select(a => a.NetName));
+        Assert.All(loop, a => Assert.DoesNotContain(a.Outline, p => p.X.ToMm() > 21));
+        Assert.True(loop.Sum(a => a.Size) < 100, $"{loop.Sum(a => a.Size)} mm2");
+    }
+
+    [Fact]
     public void Loops_beside_each_other_share_the_room_and_what_is_on_both_sides_is_joined_by_vias()
     {
         // Two half bridges off one supply, the upper switches on the top and the lower ones below them.
