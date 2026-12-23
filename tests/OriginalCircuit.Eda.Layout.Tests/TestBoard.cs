@@ -288,6 +288,14 @@ internal sealed class TestBoard : IPcbDocument
         return a;
     }
 
+    public IPcbNet AddNet(string name) => throw new NotSupportedException();
+    public IPcbDifferentialPair CreateDifferentialPair(string name, string positiveNetName, string negativeNetName) => throw new NotSupportedException();
+    public void AddClass(PcbClass pcbClass) => ClassList.Add(pcbClass);
+    public void SetOutline(PcbOutline outline) => Outline = outline;
+    public IPcbZone CreateZone(IReadOnlyList<PcbOutlineEdge> outline, int layer, string? netName = null, string? name = null, int pourOrder = 0) => throw new NotSupportedException();
+    public void CreateKeepout(IReadOnlyList<CoordPoint> outline, IReadOnlyList<int> layers, bool blocksTracks = true, bool blocksVias = true, bool blocksPours = true) => throw new NotSupportedException();
+    public void AddDesignRule(PcbDesignRule rule) => Rules.Add(rule);
+    public bool RemoveDesignRule(string name) => Rules.RemoveAll(r => r.Name == name) > 0;
     public void AddComponent(IPcbComponent component) => throw new NotSupportedException();
     public bool RemoveComponent(IPcbComponent component) => throw new NotSupportedException();
     public void AddPad(IPcbPad pad) => throw new NotSupportedException();
