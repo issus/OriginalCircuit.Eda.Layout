@@ -83,7 +83,10 @@ internal sealed class TestBoard : IPcbDocument
 
     public IReadOnlyList<PcbLayerInfo> Layers { get; set; }
     public PcbOutline? Outline { get; set; }
-    public IReadOnlyList<PcbStackLayerInfo> Stackup => [];
+    public List<PcbStackLayerInfo> StackupList { get; } = [];
+    public List<PcbImpedanceProfile> Profiles { get; } = [];
+    public IReadOnlyList<PcbStackLayerInfo> Stackup => StackupList;
+    public IReadOnlyList<PcbImpedanceProfile> ImpedanceProfiles => Profiles;
     public IReadOnlyList<IPcbNet> Nets => PadList.Select(p => p.NetName).OfType<string>().Distinct().Select(n => new Net(n)).ToList();
     public IReadOnlyList<PcbClass> Classes => ClassList;
     public IReadOnlyList<IPcbDifferentialPair> DifferentialPairs => PairList;

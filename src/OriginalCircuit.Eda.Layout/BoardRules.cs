@@ -22,7 +22,7 @@ public sealed class BoardRules
     private readonly double _default;
 
     // What a scope can ask about.
-    internal readonly record struct Subject(PcbScopeTest Kind, string? Net, int Layer, IPcbComponent? Component = null, IPcbZone? Zone = null, string? Pad = null);
+    internal readonly record struct Subject(PcbScopeTest Kind, string? Net, int Layer, IPcbComponent? Component = null, IPcbZone? Zone = null, string? Pad = null, string? Pair = null);
 
     /// <summary>Reads a board's rules.</summary>
     /// <param name="board">The board.</param>
@@ -63,6 +63,9 @@ public sealed class BoardRules
     private bool In(PcbClassKind kind, string? name, string? member) =>
         name is not null && member is not null && _classes.TryGetValue((kind, name.ToUpperInvariant()), out var members) && members.Contains(member);
 
+    // The pair something is, or is one net of.
+    private string? PairOf(Subject s) => s.Pair ?? (s.Net is null ? null : _pairOfNet.GetValueOrDefault(s.Net));
+
     // Whether a scope covers something; null when that cannot be told.
     internal bool? Covers(PcbRuleScope scope, Subject s)
     {
@@ -88,8 +91,8 @@ public sealed class BoardRules
                 {
                     PcbScopeTest.Net => Same(t.Name, s.Net),
                     PcbScopeTest.NetClass => In(PcbClassKind.Net, t.Name, s.Net),
-                    PcbScopeTest.DifferentialPair => s.Net is not null && Same(t.Name, _pairOfNet.GetValueOrDefault(s.Net)),
-                    PcbScopeTest.DifferentialPairClass => s.Net is not null && In(PcbClassKind.DifferentialPair, t.Name, _pairOfNet.GetValueOrDefault(s.Net)),
+                    PcbScopeTest.DifferentialPair => Same(t.Name, PairOf(s)),
+                    PcbScopeTest.DifferentialPairClass => In(PcbClassKind.DifferentialPair, t.Name, PairOf(s)),
                     PcbScopeTest.Component => Same(t.Name, s.Component?.Designator),
                     PcbScopeTest.ComponentClass => In(PcbClassKind.Component, t.Name, s.Component?.Designator),
                     PcbScopeTest.Footprint => s.Component is null ? false : Same(t.Name, s.Component.Name) ? true : null,
@@ -107,12 +110,16 @@ public sealed class BoardRules
     }
 
     // The most important rule of a kind that surely covers something.
-    private TConstraint? First<TConstraint>(Subject s) where TConstraint : PcbRuleConstraint
-    {
-        foreach (var rule in _rules)
-            if (rule.Constraint is TConstraint c && Covers(rule.Scope, s) == true) return c;
-        return null;
-    }
+    private TConstraint? First<TConstraint>(Subject s) where TConstraint : PcbRuleConstraint => RuleFor<TConstraint>(s)?.Constraint as TConstraint;
+
+    // The most important rule of a kind that surely covers something, by itself.
+    internal PcbDesignRule? RuleFor<TConstraint>(Subject s) where TConstraint : PcbRuleConstraint =>
+        _rules.FirstOrDefault(rule => rule.Constraint is TConstraint && Covers(rule.Scope, s) == true);
+
+    // The impedance profile a net's tracks are made to on a layer: its pair's, or its own.
+    internal string? Profile(string net, int layer) =>
+        (_pairOfNet.ContainsKey(net) ? First<PcbRuleConstraint.PairGap>(new Subject(PcbScopeTest.Track, net, layer))?.Profile : null)
+        ?? First<PcbRuleConstraint.TrackWidth>(new Subject(PcbScopeTest.Track, net, layer))?.Profile;
 
     private int SignatureOf(Subject s)
     {

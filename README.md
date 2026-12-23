@@ -50,6 +50,17 @@ var open = BoardConnectivity.Find(board).Where(net => net.Value.Count > 1);   //
 `BoardRules` answers what the rules say about one net: `TrackWidth(net, layer)`, `PairGap(net, layer)`, `ViaSize(net)`,
 `MayRoute(net, layer)`.
 
+## Lengths
+
+```csharp
+var lengths = new BoardLengths(board);
+var clock = lengths.Net("CLK");                       // Length, Delay in picoseconds, ByLayer, Vias, IsJoined
+var usb = lengths.Pair(board.DifferentialPairs[0]);   // CoupledLength, UncoupledLength, LeastGap
+foreach (var f in lengths.Check()) Console.WriteLine(f.Message);
+```
+
+`Check` holds the board against its length, matched length and differential pair rules, by length or by delay as each rule asks. Delays come from the board's impedance profiles; where a net has none they are estimated from the stackup and marked `IsDelayEstimated`. A net between two pads is measured from pad centre to pad centre. Vias add neither length nor delay.
+
 ## Building
 
 The Abstractions repository is expected beside this one. To use it from elsewhere, set `EdaAbstractionsProject` in a
