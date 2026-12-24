@@ -1,0 +1,6 @@
+<Project>
+  <!-- Without the project it is built on, a build goes on to report hundreds of missing types. -->
+  <Target Name="CheckEdaAbstractionsProject" BeforeTargets="Restore;_GetRestoreProjectStyle;CollectPackageReferences;ResolveProjectReferences;BeforeBuild" Condition="!Exists('$(EdaAbstractionsProject)')">
+    <Error Text="EdaAbstractionsProject is '$(EdaAbstractionsProject)', and there is no such file. Put AltiumSharp (with its submodules) or OriginalCircuit.Eda.Abstractions beside this repository, or give the right path in Directory.Build.local.props or with -p:EdaAbstractionsProject=..." />
+  </Target>
+</Project>
