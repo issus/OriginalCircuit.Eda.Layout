@@ -183,6 +183,22 @@ public class PowerTreeTests
         Assert.All(b.TrackList.Where(t => t.Start == P(25, 35) || t.End == P(25, 35)), t => Assert.InRange(t.Width.ToMm(), 0.2, 0.55));
     }
 
+    [Fact]
+    public void An_edit_that_fans_out_goes_by_what_parts_draw()
+    {
+        double Hole(string edits)
+        {
+            var b = Board();
+            b.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.ViaSize);
+            b.Rules.Add(new PcbDesignRule("Vias", new PcbRuleConstraint.ViaSize(new PcbValueRange(Mm(0.4), Mm(0.4), Mm(1)), new PcbValueRange(Mm(0.2), Mm(0.2), Mm(0.6))), new PcbRuleScope.All()));
+            var run = BoardEdits.Parse(edits).Run(b);
+            Assert.True(run.IsComplete, string.Join("; ", run.Edits.Select(e => e.Message)));
+            return b.ViaList.Where(v => v.NetName == "VCC").Max(v => v.HoleSize.ToMm());
+        }
+        Assert.Equal(0.2, Hole("""[{"do": "fanOut", "parts": "IC1"}]"""), 3);
+        Assert.InRange(Hole("""{"currents": {"VCC": 1.4}, "edits": [{"do": "fanOut", "parts": "IC1"}]}"""), 0.25, 0.6);
+    }
+
     [Theory]
     [InlineData(1.4, 0.05, 0.3)]
     [InlineData(0.05, 1.4, 0.2)]

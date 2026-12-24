@@ -427,7 +427,7 @@ internal sealed class EditRunner
 
     public string FanOut(EditArguments a)
     {
-        var options = new FanOutOptions();
+        var options = new FanOutOptions { Amperes = Current, Supplies = Drawn };
         if (a.Has("reach")) options = options with { Reach = a.Mm("reach") };
         var fan = Layout.FanOut.Plan(_board, a.Parts("parts"), options);
         foreach (var r in fan.Refused) Notes.Add($"pad {r.Pad.Designator} ({r.Pad.NetName ?? "no net"}): {r.Reason}");
