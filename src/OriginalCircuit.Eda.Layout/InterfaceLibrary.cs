@@ -118,7 +118,7 @@ public sealed partial class InterfaceLibrary
     public IReadOnlyList<InterfaceKind> Kinds { get; }
 
     /// <summary>Reads interfaces.</summary>
-    /// <param name="json">The text.</param>
+    /// <param name="json">The text: a list of interfaces, or an object with the list as its "interfaces".</param>
     /// <param name="besides">
     /// Interfaces to keep besides; null for none. One the text gives signals for replaces those of its name. Where the text has only
     /// limits for a name, they go before all that is known of it, the guides of chips among them.
@@ -129,7 +129,12 @@ public sealed partial class InterfaceLibrary
     {
         ArgumentNullException.ThrowIfNull(json);
         LibraryData data;
-        try { data = JsonSerializer.Deserialize<LibraryData>(json, Json) ?? throw new FormatException("There is nothing in it."); }
+        try
+        {
+            using var text = JsonDocument.Parse(json, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            data = text.RootElement.ValueKind == JsonValueKind.Array ? new LibraryData(text.RootElement.Deserialize<IReadOnlyList<KindData>>(Json))
+                : text.RootElement.Deserialize<LibraryData>(Json) ?? throw new FormatException("There is nothing in it.");
+        }
         catch (JsonException e) { throw new FormatException($"The interfaces are not as they should be: {e.Message}", e); }
         var made = new Dictionary<string, KindData>(StringComparer.OrdinalIgnoreCase);
         var kinds = new List<InterfaceKind>();

@@ -144,6 +144,51 @@ public class PowerPlanTests
     }
 
     [Fact]
+    public void A_motors_supply_goes_on_to_where_the_battery_is()
+    {
+        // A half bridge with its capacitor, wire pads for the motor and both sides of the battery, and a small regulator on the same supply.
+        (TestBoard Board, DesignIntent Intent) Drive()
+        {
+            var b = new TestBoard(50, 30, 4);
+            var high = b.AddPart("Q1", 32, 18);
+            b.AddPad(high, "VBATT", 0, 2, 3, 2);
+            b.AddPad(high, "MOTOR", 0, -1.5, 3, 1);
+            b.AddPad(high, "GH", -2.5, -1.5, 0.6, 1);
+            var low = b.AddPart("Q2", 32, 12);
+            b.AddPad(low, "MOTOR", 0, 1.5, 3, 1);
+            b.AddPad(low, "PGND", 0, -2, 3, 2);
+            b.AddPad(low, "GL", -2.5, -2, 0.6, 1);
+            var store = b.AddPart("C1", 25, 15);
+            b.AddPad(store, "VBATT", 0, 3, 2, 2);
+            b.AddPad(store, "PGND", 0, -3, 2, 2);
+            foreach (var (name, net, x, y) in new[] { ("J1", "VBATT", 8, 25), ("J2", "PGND", 8, 5), ("J3", "MOTOR", 45, 15) }) b.AddPad(b.AddPart(name, x, y), net, 0, 0, 4, 4);
+            // A connector for signals has the same ground on a small pad: no motor's current goes there.
+            var signals = b.AddPart("J4", 20, 27);
+            b.AddPad(signals, "PGND", 0, 0, 0.6, 0.6);
+            b.AddPad(signals, "GH", 1, 0, 0.6, 0.6);
+            b.AddPad(signals, "GL", 2, 0, 0.6, 0.6);
+            var list = new TestNetlist().With("Q1").With("Q2").With("C1", "100 uF").With("J1").With("J2").With("J3").With("J4")
+                .Wire("*VBATT", "Q1.D C1.1 J1.1").Wire("MOTOR", "Q1.S Q2.D J3.1").Wire("*PGND", "Q2.S C1.2 J2.1 J4.1").Wire("GH", "Q1.G J4.2").Wire("GL", "Q2.G J4.3");
+            return (b, DesignIntent.Read(list));
+        }
+        var (b, intent) = Drive();
+        Assert.Null(Assert.Single(intent.Loops).Inductor);
+        IEnumerable<string> Copper(PowerPlan plan, double x, double y) => plan.Areas.Where(a => a.Use == PowerAreaUse.Loop && Has(a, x, y)).Select(a => a.NetName);
+        PowerPlan With(params (string Part, double Amperes)[] of) => PowerPlan.Make(b, new PowerPlanOptions
+        {
+            LayerUses = Inner, Intent = intent, Supplies = n => n == "VBATT" ? new NetCurrents(n, ["J1"], of.ToDictionary(o => o.Part, o => o.Amperes)) : null,
+        });
+        foreach (var plan in new[] { Plan(b, intent), With(("Q1", 10)), With(("IC9", 0.01)) })
+        {
+            Assert.Equal(["VBATT"], Copper(plan, 8, 25));
+            Assert.Equal(["PGND"], Copper(plan, 8, 5));
+            Assert.DoesNotContain("PGND", Copper(plan, 20, 27));
+        }
+        // It is another matter where the bridge has only a small share.
+        Assert.Empty(Copper(With(("Q1", 1), ("IC9", 20)), 8, 25));
+    }
+
+    [Fact]
     public void A_processors_own_converter_keeps_to_the_side_its_switch_is_on()
     {
         // A ball grid with supply and ground all over, that feeds its own core through a coil on its left.

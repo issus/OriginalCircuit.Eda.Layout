@@ -654,7 +654,7 @@ internal sealed class EditRunner
             plan = RulePlan.Make(_board, _intent, new RulePlanOptions
             {
                 Voltages = a.Flag("voltages", true), Interfaces = a.Flag("interfaces", true), PartInterfaces = parts,
-                Library = a.Has("library") ? InterfaceLibrary.Read($$"""{ "interfaces": {{a.Raw("library")}} }""", InterfaceLibrary.Default) : null, Narrowest = a.MmOr("narrowest"), LayerUses = _uses, Volts = volts, Replace = a.Flag("replace", false),
+                Library = a.Has("library") ? InterfaceLibrary.Read(a.Raw("library"), InterfaceLibrary.Default) : null, Narrowest = a.MmOr("narrowest"), LayerUses = _uses, Volts = volts, Replace = a.Flag("replace", false),
             });
         }
         catch (Exception x) when (x is ArgumentException or FormatException) { throw new EditException(char.ToLowerInvariant(x.Message[0]) + x.Message[1..].TrimEnd('.')); }

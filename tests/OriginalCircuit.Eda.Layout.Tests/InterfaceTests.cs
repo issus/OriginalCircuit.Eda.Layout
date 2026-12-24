@@ -328,6 +328,8 @@ public class InterfaceTests
         Assert.Equal((80.0, "AMD UG933"), (limits.Pair!.Ohms!.Value, limits.Pair.From));
         Assert.Equal([("Lane", "5 ps", "our own rules"), ("Control", "10 ps", "AMD UG933")], limits.Groups.Select(g => (g.Name, g.Within!, g.From!)));
         Assert.Equal(InterfaceLibrary.Default.Kinds.Count + 1, own.Kinds.Count);
+        // The list by itself will do.
+        Assert.Equal(45, Asked(InterfaceLibrary.Read("""[{ "name": "DDR3", "limits": { "single": { "ohms": 45 } } }]""", InterfaceLibrary.Default), Memory("XC7Z010-1CLG400C")).Single!.Ohms);
         // One like another is told as that is, and here goes first.
         var fast = Assert.Single(DesignInterfaces.Find(DesignIntent.Read(Usb()), own));
         Assert.Equal(("Fast", 90.0, "TI SPRAAR7J", "1 mm", "us"), (fast.Name, fast.Limits.Pair!.Ohms!.Value, fast.Limits.Pair.From, fast.Limits.Pair.Within, fast.Limits.Pair.WithinFrom));

@@ -310,7 +310,7 @@ public sealed class PowerPlan
         foreach (var layer in new[] { _board.Copper[0].Id, _board.Copper[^1].Id }.Distinct())
         {
             var wants = new List<Want>();
-            foreach (var want in intent.Loops.SelectMany(l => WantsOf(l, layer, parts)))
+            foreach (var want in intent.Loops.SelectMany(l => WantsOf(intent, l, layer, parts)))
             {
                 // The same capacitors may serve several switches, and one's output be another's supply.
                 var one = want;
@@ -332,7 +332,7 @@ public sealed class PowerPlan
         }
     }
 
-    private IEnumerable<Want> WantsOf(SwitchingLoop loop, int layer, Dictionary<string, IPcbComponent> parts)
+    private IEnumerable<Want> WantsOf(DesignIntent intent, SwitchingLoop loop, int layer, Dictionary<string, IPcbComponent> parts)
     {
         List<CopperShape> Pads(IEnumerable<INetlistPart?> of, string net)
         {
@@ -364,9 +364,29 @@ public sealed class PowerPlan
             (loop.Return.Name, returns.Concat(Pads(loop.Capacitors, loop.Return.Name)), _options.LoopReach),
             (loop.Output?.Name ?? "", loop.Output is { } o ? Pads(loop.OutputCapacitors.Append(loop.Inductor).Append(loop.Shunt), o.Name) : [], _options.LoopReach),
         ];
+        // Where nearly all of a supply goes through a loop, as through a motor's, its copper goes on to where the current enters and leaves the
+        // board: that is no place for others'. A small converter's share comes by a way of its own.
+        var entries = !TakesMost(loop) ? [] : intent.Netlist.Parts.Where(p => intent.KindOf(p) == PartKind.Connector).Select(p => (INetlistPart?)p).ToList();
+        bool IsEntry(CopperShape s) => Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) >= LargePad * LayoutBoard.Millimetre && Between(s, switches) <= EntryWithin * _options.LoopWithin.ToRaw();
         foreach (var (net, pads, reach) in ends)
-            if (IsAsked(net) && pads.Where(s => Between(s, switches) <= within).ToHashSet() is { Count: > 1 } near) yield return new Want(net, near, reach.ToRaw());
+        {
+            if (!IsAsked(net)) continue;
+            var near = pads.Where(s => Between(s, switches) <= within).ToHashSet();
+            if (near.Count > 0 && (net == loop.Supply.Name || net == loop.Return.Name)) near.UnionWith(Pads(entries, net).Where(IsEntry));
+            if (near.Count > 1) yield return new Want(net, near, reach.ToRaw());
+        }
     }
+
+    // Whether a loop has at least half of what its supply brings, as far as that is told. What leaves the board again, as a motor's current
+    // does, is taken to when its own is not; and the legs of its bridge share it.
+    private bool TakesMost(SwitchingLoop loop)
+    {
+        var told = _options.Supplies?.Invoke(loop.Supply.Name);
+        var mine = told is null ? 0 : loop.Switches.Sum(s => told.To.GetValueOrDefault(s.Designator));
+        return mine > 0 ? mine >= told!.Amperes / (loop.Inductor is null ? 6 : 2) : loop.Inductor is null;
+    }
+
+    private const double EntryWithin = 3;   // how many times as far from the switches as other parts of a loop the connector may be
 
     private const double LargePad = 1.2;
     private const int ManyPads = 8;         // more of one net than this, and a part is no converter as a whole
@@ -384,8 +404,10 @@ public sealed class PowerPlan
         var claims = wants.Select(w => new CopperShares.Claim
         {
             Net = w.Net, Number = numbers[w.Net], Slots = [0], Radius = Math.Max(1, WidthOf(w.Net, layer) / 2 / cell), Reach = w.Reach / cell,
-            Places = w.Pads.Select(s => new CopperShares.Place(Middle(s), [On(shares, s)])).ToList(),
+            Places = w.Pads.Select(s => new CopperShares.Place(Middle(s), [IsWide(s, w.Reach) ? [shares.At(Middle(s))] : On(shares, s)])).ToList(),
         }).ToList();
+        // A pad that would stick out of copper led to its edge is led to by its middle.
+        bool IsWide(CopperShape s, double reach) => reach >= _options.LoopReach.ToRaw() && double.Hypot(s.MaxX - s.MinX, s.MaxY - s.MinY) / 2 > reach;
         Close(shares, 0, layer, low, high, numbers);
         shares.Share(claims, 40);
         var before = _areas.Count;
