@@ -57,6 +57,8 @@ What each kind of problem means is in [Checks and review](checks.md).
   "notChecked": [ "…" ] }
 ```
 
+`subject` is the same for the same problem before and after an edit. In it a copper layer goes by its place from the top, such as `L3`, whatever its name.
+
 With `--against`:
 
 ```

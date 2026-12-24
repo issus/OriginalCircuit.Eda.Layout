@@ -31,13 +31,15 @@ internal sealed class LayoutBoard
 
         Holes = leaveOut is null ? board.GetHoles() : board.GetHoles().Where(h => !leaveOut(h.Source)).ToList();
         var covered = Shapes.Select(s => (s.Source, s.Layer)).ToHashSet();
+        var parts = new Dictionary<object, IPcbComponent>(ReferenceEqualityComparer.Instance);
+        foreach (var c in board.Components) foreach (var p in c.Pads) parts[p] = c;
         foreach (var h in Holes)
             foreach (var layer in h.Layers.Where(Signal.Contains))
                 if (!covered.Contains((h.Source, layer)))
                     Shapes.Add(new CopperShape
                     {
                         Source = h.Source, Kind = PcbScopeTest.ThroughHolePad, Layer = layer, Net = h.NetName, IsBareHole = true,
-                        Component = Shapes.FirstOrDefault(s => ReferenceEquals(s.Source, h.Source))?.Component,
+                        Component = parts.GetValueOrDefault(h.Source),
                         Lines = [(Pt.Of(h.Start), Pt.Of(h.End))], Radius = h.Diameter.ToRaw() / 2.0,
                     }.Measure());
         foreach (var s in Shapes) Index.Add(s);
@@ -127,8 +129,13 @@ internal sealed class LayoutBoard
         var net = s.Net is null ? "no net" : s.Net;
         return s.Source switch
         {
-            IPcbPad p => $"pad {(s.Component?.Designator is { } d ? d + "." : "")}{p.Designator} ({net})",
+            IPcbPad p => Describe(p, s.Component, s.Net, s.IsBareHole),
             _ => $"{s.Kind.ToString().ToLowerInvariant()} ({net})",
         };
     }
+
+    // A pad by its part and number; those without one, such as the holes for screws, by their part.
+    public static string Describe(IPcbPad pad, IPcbComponent? part, string? net, bool isHole = false) => string.IsNullOrEmpty(pad.Designator)
+        ? $"{(part?.Designator is { Length: > 0 } of ? of + ", " : "")}{(isHole ? "hole" : "pad")} without a number{(net is null ? "" : $" ({net})")}"
+        : $"pad {(part?.Designator is { } d ? d + "." : "")}{pad.Designator} ({net ?? "no net"})";
 }

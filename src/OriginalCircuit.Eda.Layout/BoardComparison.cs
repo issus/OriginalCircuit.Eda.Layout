@@ -137,13 +137,21 @@ public sealed class BoardComparison
             PartPose? a = before.Parts.TryGetValue(name, out var p) ? p : null, b = after.Parts.TryGetValue(name, out var q) ? q : null;
             if (a is null || b is null || a.Value.Location != b.Value.Location || a.Value.Side != b.Value.Side || Math.Abs(Math.IEEERemainder(a.Value.Rotation - b.Value.Rotation, 360)) > 0.001) parts.Add((name, a, b));
         }
+        // Zones are told by their layers' names too: by those the layers have now.
+        var zones = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (zone, area) in before.Zones)
+        {
+            var renamed = before.LayerNames.Count != after.LayerNames.Count ? null
+                : before.LayerNames.Zip(after.LayerNames).Where(l => l.First != l.Second && zone.EndsWith($" on {l.First}", StringComparison.Ordinal)).Select(l => zone[..^l.First.Length] + l.Second).FirstOrDefault();
+            zones[renamed ?? zone] = zones.GetValueOrDefault(renamed ?? zone) + area;
+        }
         return new BoardComparison(before, after)
         {
             New = added.OrderBy(p => p.Kind).ToList(), Gone = gone.OrderBy(p => p.Kind).ToList(),
             Nets = nets.OrderBy(n => n.After.Net, StringComparer.OrdinalIgnoreCase).ToList(),
             Parts = parts.OrderBy(p => p.Item1, StringComparer.OrdinalIgnoreCase).ToList(),
-            Zones = before.Zones.Keys.Union(after.Zones.Keys, StringComparer.OrdinalIgnoreCase).Select(z => (z, before.Zones.GetValueOrDefault(z), after.Zones.GetValueOrDefault(z)))
-                .Where(z => Math.Abs(z.Item2 - z.Item3) > 0.005 || before.Zones.ContainsKey(z.z) != after.Zones.ContainsKey(z.z)).OrderBy(z => z.z, StringComparer.OrdinalIgnoreCase).ToList(),
+            Zones = zones.Keys.Union(after.Zones.Keys, StringComparer.OrdinalIgnoreCase).Select(z => (z, zones.GetValueOrDefault(z), after.Zones.GetValueOrDefault(z)))
+                .Where(z => Math.Abs(z.Item2 - z.Item3) > 0.005 || zones.ContainsKey(z.z) != after.Zones.ContainsKey(z.z)).OrderBy(z => z.z, StringComparer.OrdinalIgnoreCase).ToList(),
             Rules = before.Rules.Keys.Union(after.Rules.Keys, StringComparer.OrdinalIgnoreCase).Select(r => (r, before.Rules.GetValueOrDefault(r), after.Rules.GetValueOrDefault(r))).Where(r => r.Item2 != r.Item3).ToList(),
         };
 

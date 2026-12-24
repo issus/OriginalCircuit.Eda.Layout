@@ -161,6 +161,9 @@ public sealed class BoardReport
     /// <summary>What the board's rules ask that these checks do not look at: kinds of rule, and rules whose scope is not understood.</summary>
     public IReadOnlyList<string> NotChecked { get; private init; } = [];
 
+    // The copper layers' names, from the top down.
+    internal IReadOnlyList<string> LayerNames { get; private init; } = [];
+
     /// <summary>The point its own program shows coordinates from; those in texts count from it.</summary>
     public CoordPoint Origin { get; private init; }
 
@@ -183,6 +186,8 @@ public sealed class BoardReport
         var layout = new LayoutBoard(board, rules);
         var problems = new List<BoardProblem>();
         string Layer(int id) => layout.LayerName(id);
+        // In subjects a layer goes by its place among the copper: it is the same one under another name.
+        string On(int id) => PlaceOf(id, layout);
         static string F(double v) => v.ToString("0.###", Plain);
         static string Short(double gap, double required) => F(gap / LayoutBoard.Millimetre) is var g && g != F(required / LayoutBoard.Millimetre) ? g : (gap / LayoutBoard.Millimetre).ToString("0.######", Plain);   // one a hair too small has to look it
 
@@ -191,13 +196,13 @@ public sealed class BoardReport
             var (one, two) = (LayoutBoard.Describe(a), LayoutBoard.Describe(b));
             if (string.CompareOrdinal(one, two) > 0) (one, two) = (two, one);
             problems.Add(gap <= 0
-                ? new BoardProblem(ProblemKind.Short, $"{one} / {two} / {Layer(a.Layer)}", $"{one} and {two} touch on {Layer(a.Layer)}", at.ToCoordPoint())
-                : new BoardProblem(ProblemKind.Clearance, $"{one} / {two} / {Layer(a.Layer)}", $"{one} and {two} are {Short(gap, required)} mm apart on {Layer(a.Layer)}, not {F(required / LayoutBoard.Millimetre)}{(rules.ClearanceRule(a, b) is { } rule ? $" ({rule})" : "")}", at.ToCoordPoint()));
+                ? new BoardProblem(ProblemKind.Short, $"{one} / {two} / {On(a.Layer)}", $"{one} and {two} touch on {Layer(a.Layer)}", at.ToCoordPoint())
+                : new BoardProblem(ProblemKind.Clearance, $"{one} / {two} / {On(a.Layer)}", $"{one} and {two} are {Short(gap, required)} mm apart on {Layer(a.Layer)}, not {F(required / LayoutBoard.Millimetre)}{(rules.ClearanceRule(a, b) is { } rule ? $" ({rule})" : "")}", at.ToCoordPoint()));
         }
         foreach (var m in Ratsnest.Find(layout))
             problems.Add(new BoardProblem(ProblemKind.Unrouted, m.NetName, m.Length.ToMm() < 0.001 ? $"{m.NetName} is open between copper that lies over each other on different layers" : $"{m.NetName} is open over {F(m.Length.ToMm())} mm, to {Place(m.To, board.Origin)}", m.From));
         foreach (var f in RuleCheck.Run(layout))
-            problems.Add(new BoardProblem(Enum.Parse<ProblemKind>(f.Kind.ToString()), $"{f.Net} {(f.Layer is { } l ? Layer(l) : "")} {(f.Object is IPcbPad p ? p.Designator : "")}".Trim(), f.Message, f.At));
+            problems.Add(new BoardProblem(Enum.Parse<ProblemKind>(f.Kind.ToString()), $"{f.Net} {(f.Layer is { } l ? On(l) : "")} {(f.Object is IPcbPad p ? p.Designator : "")}".Trim(), f.Message, f.At));
 
         var lengths = new BoardLengths(board);
         foreach (var f in lengths.Check())
@@ -206,7 +211,7 @@ public sealed class BoardReport
                 LengthFindingKind.TooShort or LengthFindingKind.TooLong => ProblemKind.Length,
                 LengthFindingKind.PairGap or LengthFindingKind.Uncoupled => ProblemKind.Pair,
                 _ => ProblemKind.MatchedLength,
-            }, $"{f.Subjects[0]} {f.Kind} {f.Rule}", f.Kind == LengthFindingKind.PairGap ? $"The tracks of {f.Subjects[0]} are {F(f.Actual)} mm apart, under {F(f.Limit)} mm ({f.Rule})" : f.Message, f.At));
+            }, $"{f.Subjects[0]} {f.Kind}", f.Kind == LengthFindingKind.PairGap ? $"The tracks of {f.Subjects[0]} are {F(f.Actual)} mm apart, under {F(f.Limit)} mm ({f.Rule})" : f.Message, f.At));
         foreach (var (net, current) in options.Currents)
             foreach (var path in CurrentCheck.Run(board, net, current).Where(c => !c.IsEnough))
                 problems.Add(new BoardProblem(ProblemKind.Current, $"{path.Net} {path.From} {path.To}", $"{path.Net} carries {F(Math.Round(path.Capacity, 2))} A from {path.From} to {path.To}, not {F(current)}"
@@ -223,17 +228,17 @@ public sealed class BoardReport
             problems.Add(new BoardProblem(ProblemKind.Placement, $"{f.Kind} {f.Component?.Designator} {(f.Other as IPcbComponent)?.Designator}".Trim(), f.Message, f.At));
         foreach (var o in RoutingRepair.FindDeadEnds(layout))
         {
-            var (net, at, what) = o switch
+            var (net, at, what, layer) = o switch
             {
-                IPcbTrack t => (t.NetName, t.Start, $"track on {Layer(t.Layer)}"), IPcbArc a => (a.NetName, a.Center, $"arc on {Layer(a.Layer)}"),
-                IPcbVia v => (v.NetName, v.Location, "via"), _ => (null, default, "copper"),
+                IPcbTrack t => (t.NetName, t.Start, "track", (int?)t.Layer), IPcbArc a => (a.NetName, a.Center, "arc", a.Layer),
+                IPcbVia v => (v.NetName, v.Location, "via", null), _ => (null, default, "copper", null),
             };
-            problems.Add(new BoardProblem(ProblemKind.DeadEnd, $"{net} {what}", $"A {what} ({net ?? "no net"}) leads nowhere", at));
+            problems.Add(new BoardProblem(ProblemKind.DeadEnd, $"{net} {what}{(layer is { } on ? " " + On(on) : "")}", $"A {what}{(layer is { } l ? " on " + Layer(l) : "")} ({net ?? "no net"}) leads nowhere", at));
         }
         foreach (var (via, ends, off) in OffCentre(board))
             problems.Add(new BoardProblem(ProblemKind.OffCentre, $"{via.NetName}", $"{(ends == 1 ? "A track" : $"{ends} tracks")} of {via.NetName ?? "no net"} end{(ends == 1 ? "s" : "")} {(ends == 1 ? "" : "up to ")}{F(off / LayoutBoard.Millimetre)} mm beside the centre of a via", via.Location));
         foreach (var z in ZoneCheck.FindSplits(board))
-            problems.Add(new BoardProblem(ProblemKind.SplitZone, $"{z.Zone.Name} {z.Zone.NetName} {Layer(z.Layer)}", z.Description, z.Pieces.Count > 1 ? z.Pieces[1].At : null));
+            problems.Add(new BoardProblem(ProblemKind.SplitZone, $"{z.Zone.Name} {z.Zone.NetName} {On(z.Layer)}", z.Description, z.Pieces.Count > 1 ? z.Pieces[1].At : null));
 
         var zones = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         var poured = layout.Shapes.Where(s => s.Zone is not null).GroupBy(s => (object)s.Zone!, ReferenceEqualityComparer.Instance).ToDictionary(g => g.Key!, g => g.ToList(), ReferenceEqualityComparer.Instance);
@@ -243,7 +248,7 @@ public sealed class BoardReport
                 var name = $"{z.Name ?? "zone"} ({z.NetName ?? "no net"}) on {Layer(layer)}";
                 var area = poured.GetValueOrDefault(z)?.Where(s => s.Layer == layer).SelectMany(s => s.Areas).Sum(ZoneCheck.Size) ?? 0;
                 zones[name] = zones.GetValueOrDefault(name) + area;
-                if (area == 0) problems.Add(new BoardProblem(ProblemKind.UnpouredZone, name, $"{name} has no copper poured", z.Outline.Count > 0 ? z.Outline[0].Start : null));
+                if (area == 0) problems.Add(new BoardProblem(ProblemKind.UnpouredZone, $"{z.Name ?? "zone"} {z.NetName} {On(layer)}", $"{name} has no copper poured", z.Outline.Count > 0 ? z.Outline[0].Start : null));
             }
 
         var copper = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -268,7 +273,7 @@ public sealed class BoardReport
         return new BoardReport
         {
             Problems = problems.OrderBy(p => p.Kind).ThenBy(p => p.Subject, StringComparer.OrdinalIgnoreCase).ToList(),
-            Nets = nets, Parts = placement, Zones = zones, Origin = board.Origin,
+            Nets = nets, Parts = placement, Zones = zones, Origin = board.Origin, LayerNames = layout.Copper.Select(l => l.Name).ToList(),
             Matched = lengths.Matched().Where(g => g.Members.Count > 1).Select(g => new MatchedGroup(g.Rule, g.Tolerance, g.ByDelay,
                 g.Members.ToDictionary(m => m, m => lengths.Measure(g, m, g.ByDelay), StringComparer.OrdinalIgnoreCase))).ToList(),
             Rules = board.DesignRules.GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => string.Join("; ", g.Select(r => InWords(r))), StringComparer.OrdinalIgnoreCase),
@@ -348,11 +353,12 @@ public sealed class BoardReport
     private static string Text(IPcbTrack t, LayoutBoard b)
     {
         var (one, two) = (Raw(t.Start), Raw(t.End));
-        return $"track {b.LayerName(t.Layer)} {(string.CompareOrdinal(one, two) <= 0 ? $"{one} {two}" : $"{two} {one}")} {t.Width.ToRaw()}";
+        return $"track {PlaceOf(t.Layer, b)} {(string.CompareOrdinal(one, two) <= 0 ? $"{one} {two}" : $"{two} {one}")} {t.Width.ToRaw()}";
     }
 
-    private static string Text(IPcbArc a, LayoutBoard b) => $"arc {b.LayerName(a.Layer)} {Raw(a.Center)} {a.Radius.ToRaw()} {a.StartAngle.ToString("0.##", Plain)} {a.EndAngle.ToString("0.##", Plain)} {a.Width.ToRaw()}";
-    private static string Text(IPcbVia v, LayoutBoard b) => $"via {b.LayerName(v.StartLayer)}-{b.LayerName(v.EndLayer)} {Raw(v.Location)} {v.Diameter.ToRaw()} {v.HoleSize.ToRaw()}";
+    private static string Text(IPcbArc a, LayoutBoard b) => $"arc {PlaceOf(a.Layer, b)} {Raw(a.Center)} {a.Radius.ToRaw()} {a.StartAngle.ToString("0.##", Plain)} {a.EndAngle.ToString("0.##", Plain)} {a.Width.ToRaw()}";
+    private static string Text(IPcbVia v, LayoutBoard b) => $"via {PlaceOf(v.StartLayer, b)}-{PlaceOf(v.EndLayer, b)} {Raw(v.Location)} {v.Diameter.ToRaw()} {v.HoleSize.ToRaw()}";
+    private static string PlaceOf(int layer, LayoutBoard b) => b.Copper.FindIndex(c => c.Id == layer) is >= 0 and var at ? $"L{at + 1}" : b.LayerName(layer);
     private static string Raw(CoordPoint p) => $"{p.X.ToRaw()},{p.Y.ToRaw()}";
 
     // A place in millimetres from the board's origin.

@@ -107,7 +107,7 @@ public static class RuleCheck
         }
         var owner = new Dictionary<object, IPcbComponent>(ReferenceEqualityComparer.Instance);
         foreach (var c in board.Components) foreach (var p in c.Pads) owner[p] = c;
-        string Name(PcbHole h) => h.Source is IPcbPad p ? $"pad {(owner.GetValueOrDefault(p)?.Designator is { } d ? d + "." : "")}{p.Designator} ({h.NetName ?? "no net"})" : $"via ({h.NetName ?? "no net"})";
+        string Name(PcbHole h) => h.Source is IPcbPad p ? LayoutBoard.Describe(p, owner.GetValueOrDefault(p), h.NetName) : $"via ({h.NetName ?? "no net"})";
         foreach (var h in layout.Holes)
             if (rules.HoleSize(h.Source is IPcbVia ? PcbScopeTest.Via : PcbScopeTest.ThroughHolePad, h.NetName) is var (size, _)
                 && (h.Diameter.ToRaw() + 2 < size.Min.ToRaw() || size.Max > Coord.Zero && h.Diameter.ToRaw() - 2 > size.Max.ToRaw()))
