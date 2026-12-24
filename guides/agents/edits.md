@@ -504,6 +504,7 @@ Changes the limit of the design rule with this `name`. Its scope and priority st
 |-------|------------------|
 | `clearance` | Clearance, distance to the board's edge, hole to hole, component clearance |
 | `width` | Track width. One number, or `[least, usual, most]` |
+| `diameter`, `hole` | Via size. One number, or `[least, usual, most]`. The least is what [ball grids](routing.md#vias-in-ball-grids) may get |
 | `gap`, `uncoupled` | A differential pair's gap (as a width), and how far its two nets may run apart |
 | `tolerance` or `delay` | Matched lengths, in mm or in ps |
 | `length` | Length, as `[least, most]` |
@@ -511,7 +512,8 @@ Changes the limit of the design rule with this `name`. Its scope and priority st
 ```json
 [
   { "do": "rule", "name": "Width", "width": [0.12, 0.2, 5] },
-  { "do": "rule", "name": "Pairs", "gap": 0.15, "uncoupled": 4 }
+  { "do": "rule", "name": "Pairs", "gap": 0.15, "uncoupled": 4 },
+  { "do": "rule", "name": "Vias", "diameter": [0.4, 0.6, 1.2], "hole": [0.2, 0.3, 0.6] }
 ]
 ```
 
@@ -523,7 +525,7 @@ Adds a design rule.
 |-------|---------|------------|
 | `name` | | Its name, which no other rule has |
 | `nets` or `class` | everything | What it is for: nets, or a net class of the board |
-| `clearance`, `width`, `tolerance`, `delay`, `length` | | The limit, as in `rule`. Exactly one |
+| `clearance`, `width`, `tolerance`, `delay`, `length`, or `diameter` with `hole` | | The limit, as in `rule`. Exactly one |
 | `priority` | 1 | 1 goes before all others of its kind |
 
 ```json

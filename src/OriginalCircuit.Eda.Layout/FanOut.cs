@@ -206,7 +206,7 @@ public static class FanOut
 
             string? Lead(IPcbPad pad, CopperShape shape, Pt at, string net)
             {
-                var usual = layout.Rules.ViaToUse(net);
+                var usual = layout.Grids.For(pad) ?? layout.Rules.ViaToUse(net);
                 // Small ones, as of a ball grid, have only their share of it.
                 if ((options.Amperes?.Invoke(net) ?? ByPad(pad, net)) is > 0 and var amperes && Math.Min(shape.MaxX - shape.MinX, shape.MaxY - shape.MinY) >= 2 * usual.Diameter.ToRaw()
                     && Autorouter.ViaFor(layout.Rules, net, amperes, usual) is { } large && LeadBy(pad, shape, at, net, large) is null) return null;

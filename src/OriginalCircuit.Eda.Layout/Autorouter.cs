@@ -67,6 +67,7 @@ public sealed partial class Autorouter
         public bool Carries => Needed is not null;
         public IReadOnlyDictionary<int, UsualTrack> Usual { get; init; } = new Dictionary<int, UsualTrack>();   // by layer, whatever it carries
         public (Coord Diameter, Coord Hole) UsualVia { get; init; }
+        public (Coord Diameter, Coord Hole)? GridVia { get; init; }    // a smaller one for between the balls of a grid
         public bool IsSupply { get; init; }
         public bool IsGiven { get; init; }                         // whether its width was asked for
         public bool IsHeavy { get; set; }                          // whether any of it has to be wide for its current
@@ -175,7 +176,8 @@ public sealed partial class Autorouter
         {
             Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Exits = exits, Turn = asked?.Order ?? 0, IsFast = _rules.IsFast(net), IsSupply = isSupply, IsGiven = asked?.Width is not null, Currents = currents,
             Usual = layers.ToDictionary(l => l.Layer, l => new UsualTrack(l.Width, l.Min, _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity)),
-            UsualVia = _rules.ViaToUse(net, _options.DefaultViaDiameter, _options.DefaultViaHole),
+            // A supply is mostly outside the grids: it has small ones only where nothing else gets through.
+            UsualVia = (isSupply ? null : _board.Grids.For(net)) ?? _rules.ViaToUse(net, _options.DefaultViaDiameter, _options.DefaultViaHole), GridVia = isSupply ? _board.Grids.For(net) : null,
         };
         Carry(plan, currents?.All ?? whole);
         plan.IsHeavy = plan.Carries;

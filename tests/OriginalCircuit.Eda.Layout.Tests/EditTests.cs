@@ -383,6 +383,19 @@ public class EditTests
     }
 
     [Fact]
+    public void A_rule_can_give_vias_a_range_of_sizes()
+    {
+        var b = TwoChips();
+        b.Rules.RemoveAll(r => r.Constraint is PcbRuleConstraint.ViaSize);
+        Assert.Contains("both", Run(b, """[{"do": "addRule", "name": "Small vias", "diameter": 0.4}]""").Edits[0].Message);
+        Assert.True(Run(b, """[{"do": "addRule", "name": "Small vias", "diameter": 0.4, "hole": 0.2}]""").IsComplete);
+        Assert.True(Run(b, """[{"do": "rule", "name": "Small vias", "diameter": [0.3, 0.5, 1]}]""").IsComplete);
+        var size = Assert.IsType<PcbRuleConstraint.ViaSize>(b.DesignRules.Single(r => r.Name == "Small vias").Constraint);
+        Assert.Equal((Mm(0.3), Mm(0.5), Mm(1)), (size.Diameter.Min, size.Diameter.Preferred, size.Diameter.Max));
+        Assert.Equal(Mm(0.2), size.Hole.Preferred);
+    }
+
+    [Fact]
     public void Routing_joins_what_is_open()
     {
         var b = TwoChips();

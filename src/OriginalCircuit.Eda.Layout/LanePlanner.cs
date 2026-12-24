@@ -11,6 +11,7 @@ internal sealed partial class LanePlanner
     private const double Mm = LayoutBoard.Millimetre;
     private const double ViaCost = 3, BendCost = 3, LayerCost = 4;       // in millimetres of track
     private const double RefusedCost = 300;
+    private const int Fewest = 3;                                        // lanes on a layer that make a bus, unless it has few more
     private const double Near = 4 * Mm;                                  // pads of several small parts this near each other are one end
     private const double Same = 0.05 * Mm;
 
@@ -23,7 +24,10 @@ internal sealed partial class LanePlanner
     private readonly List<RoutedTrack> _tracks = [];
     private readonly List<RoutedVia> _vias = [];
     private readonly List<LaneGroup> _groups = [];
+    private readonly Dictionary<(IPcbPad, int, bool, long, long), (List<Site> Found, IEnumerator<Site> More)> _sites = [];
     private readonly Dictionary<string, string> _refused = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _reasons = new(StringComparer.OrdinalIgnoreCase);      // from tries that came to nothing
+    private int _asked;                                                  // how many lines the bus had at first
     private int _mostOnOne;                                              // of the lines of one try, on one layer
     private bool _isNarrow;                                              // whether lanes that could be led out found no way so wide
 
@@ -83,6 +87,7 @@ internal sealed partial class LanePlanner
         }
         while (left.Count > 0 && Bundle(left) is { } bundle)
         {
+            _asked = bundle.Count;
             Lay(bundle);
             left.RemoveAll(n => bundle.Any(l => Eq(l.Net, n)));
         }
@@ -127,8 +132,9 @@ internal sealed partial class LanePlanner
     private void Lay(List<Line> lines)
     {
         _isNarrow = false;
+        _reasons.Clear();
         var plan = Best(lines);
-        var reasons = plan?.Refused.DistinctBy(r => r.Net).ToDictionary(r => r.Net, r => r.Reason) ?? [];
+        var reasons = plan?.Refused.DistinctBy(r => r.Net).ToDictionary(r => r.Net, r => r.Reason) ?? new Dictionary<string, string>(_reasons);
         if (plan is not null && (lines.Count - plan.Refused.Count) * 4 < lines.Count) plan = null;
         if (lines.Count >= 4 && plan is null && _isNarrow)
         {
@@ -136,6 +142,7 @@ internal sealed partial class LanePlanner
             var along = lines.Max(l => l.A.At.X) - lines.Min(l => l.A.At.X) > lines.Max(l => l.A.At.Y) - lines.Min(l => l.A.At.Y);
             var sorted = lines.OrderBy(l => along ? l.A.At.X : l.A.At.Y).ToList();
             var half = sorted.Count / 2;
+            foreach (var (net, reason) in reasons) _refused.TryAdd(net, reason);
             if (half > 0 && MateOf(sorted[half - 1].Net) is { } mate && Eq(sorted[half].Net, mate)) half++;
             Lay(sorted[..half]);
             Lay(sorted[half..]);
@@ -143,7 +150,7 @@ internal sealed partial class LanePlanner
         }
         if (plan is null)
         {
-            foreach (var l in lines) _refused[l.Net] = reasons.GetValueOrDefault(l.Net, "There is no way as wide as the lanes, out of its pads and on to the other end.");
+            foreach (var l in lines) _refused.TryAdd(l.Net, reasons.GetValueOrDefault(l.Net, "There is no way as wide as the lanes, out of its pads and on to the other end."));
             return;
         }
         foreach (var t in plan.Tracks)
@@ -159,11 +166,13 @@ internal sealed partial class LanePlanner
         _tracks.AddRange(plan.Tracks);
         _vias.AddRange(plan.Vias);
         _groups.AddRange(plan.Groups);
-        foreach (var (net, reason) in plan.Refused) _refused[net] = reason;
+        // What kept a line out of the first bus says more than what did when it was tried with what was left.
+        foreach (var l in lines) if (!plan.Refused.Any(r => Eq(r.Net, l.Net))) _refused.Remove(l.Net);
+        foreach (var (net, reason) in plan.Refused) _refused.TryAdd(net, reason);
         _maps.Clear();
+        _sites.Clear();
         var rest = lines.Where(l => plan.Refused.Any(r => Eq(r.Net, l.Net))).ToList();
         if (rest.Count < 2) return;
-        foreach (var l in rest) _refused.Remove(l.Net);
         Lay(rest);
     }
 

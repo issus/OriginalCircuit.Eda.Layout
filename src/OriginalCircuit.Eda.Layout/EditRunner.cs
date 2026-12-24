@@ -746,6 +746,7 @@ internal sealed class EditRunner
         PcbRuleConstraint.HoleToHole x when a.Has("clearance") => x with { Gap = a.Mm("clearance") },
         PcbRuleConstraint.ComponentClearance x when a.Has("clearance") => x with { Gap = a.Mm("clearance") },
         PcbRuleConstraint.TrackWidth x when a.Has("width") => x with { Width = a.Range("width") },
+        PcbRuleConstraint.ViaSize x when a.Has("diameter") || a.Has("hole") => new PcbRuleConstraint.ViaSize(a.Has("diameter") ? a.Range("diameter") : x.Diameter, a.Has("hole") ? a.Range("hole") : x.Hole),
         PcbRuleConstraint.PairGap x when a.Has("gap") || a.Has("uncoupled") => x with { Gap = a.Has("gap") ? a.Range("gap") : x.Gap, MaxUncoupledLength = a.MmOr("uncoupled") ?? x.MaxUncoupledLength },
         PcbRuleConstraint.MatchedLength x when a.Has("tolerance") || a.Has("delay") => x with { Tolerance = a.MmOr("tolerance") ?? x.Tolerance, DelayTolerance = a.Has("delay") ? a.Number("delay") : a.Has("tolerance") ? null : x.DelayTolerance },
         PcbRuleConstraint.Length when a.Has("length") && a.Numbers("length", 2) is var l => new PcbRuleConstraint.Length(Coord.FromMm(l[0]), Coord.FromMm(l[1])),
@@ -759,8 +760,9 @@ internal sealed class EditRunner
         PcbRuleScope scope = new PcbRuleScope.All();
         if (a.Has("class")) scope = new PcbRuleScope.Test(PcbScopeTest.NetClass, _board.Classes.FirstOrDefault(c => c.Kind == PcbClassKind.Net && Same(c.Name, a.Text("class")))?.Name ?? throw new EditException($"the board has no net class {a.Text("class")}"));
         else if (a.Has("nets")) scope = a.Nets("nets").Select(n => (PcbRuleScope)new PcbRuleScope.Test(PcbScopeTest.Net, n)).Aggregate((x, y) => new PcbRuleScope.Or(x, y));
-        var kinds = new PcbRuleConstraint[] { new PcbRuleConstraint.Clearance(default), new PcbRuleConstraint.TrackWidth(default), new PcbRuleConstraint.MatchedLength(default) { BetweenPairs = true }, new PcbRuleConstraint.Length(default, default) }.Select(c => Limit(a, c)).OfType<PcbRuleConstraint>().ToList();
-        if (kinds.Count != 1) throw new EditException("it needs one of \"clearance\", \"width\", \"tolerance\", \"delay\" and \"length\"");
+        if (a.Has("diameter") != a.Has("hole")) throw new EditException("a rule for vias needs both \"diameter\" and \"hole\"");
+        var kinds = new PcbRuleConstraint[] { new PcbRuleConstraint.ViaSize(default, default), new PcbRuleConstraint.Clearance(default), new PcbRuleConstraint.TrackWidth(default), new PcbRuleConstraint.MatchedLength(default) { BetweenPairs = true }, new PcbRuleConstraint.Length(default, default) }.Select(c => Limit(a, c)).OfType<PcbRuleConstraint>().ToList();
+        if (kinds.Count != 1) throw new EditException("it needs one of \"clearance\", \"width\", \"diameter\" with \"hole\", \"tolerance\", \"delay\" and \"length\"");
         _board.AddDesignRule(new PcbDesignRule(name, kinds[0], scope) { Priority = (int)(a.NumberOr("priority") ?? 1) });
         Changed();
         return name;

@@ -22,7 +22,7 @@ public sealed partial class Autorouter
         net.Wished = net.Widths.Select((w, i) => net.IsGiven || !net.IsSupply ? w : Math.Max(w, Math.Min(Math.Max(_options.SupplyWidth.ToRaw(), needs?[i] ?? 0), usual[i].Most))).ToArray();
         net.Needed = needs;
         var via = amperes is > 0 and var through ? ViaFor(_rules, net.Net, through, net.UsualVia) ?? net.UsualVia : net.UsualVia;
-        (net.ViaDiameter, net.ViaHole, net.LeastVia) = (via.Diameter, via.Hole, via.Hole > net.UsualVia.Hole ? net.UsualVia : null);
+        (net.ViaDiameter, net.ViaHole, net.LeastVia) = (via.Diameter, via.Hole, via.Hole > net.UsualVia.Hole ? net.UsualVia : net.GridVia);
     }
 
     // What a piece draws, where that asks for more than a usual track; 0 otherwise, and for one the current comes in by.

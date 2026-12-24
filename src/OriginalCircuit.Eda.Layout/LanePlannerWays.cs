@@ -71,7 +71,12 @@ internal sealed partial class LanePlanner
         Dictionary<Line, Exit> atA = Exits(a, frontA, sideA, l => l.A), atB = Exits(b, frontB, sideB, l => l.B);
         hasRoom = on.Count == count;
         var exits = on.Keys.ToDictionary(l => l, l => (A: atA[l], B: atB[l]));
-        if (on.Count < 2) return null;
+        Plan? Nothing()
+        {
+            foreach (var (net, reason) in refused) _reasons.TryAdd(net, reason);
+            return null;
+        }
+        if (on.Count < 2) return Nothing();
         double outA = Out(exits.Values.Select(e => e.A), frontA), outB = Out(exits.Values.Select(e => e.B), frontB);
 
         var groups = new List<Group>();
@@ -92,22 +97,21 @@ internal sealed partial class LanePlanner
         for (var spare = 0.5; spare <= 1.5; spare += 0.5)
         {
             if (FindWay(a, b, outA, outB, groups, spare, 1.1 * soFar / on.Count + 20) is not { } way) break;
-            var plan = Along(way.Points, way.OffA, way.OffB, a, b, outA, outB, groups, exits, refused);
+            var plan = Along(way.Points, way.OffA, way.OffB, a, b, outA, outB, groups, exits, refused, _asked);
             plan = plan with { Cost = plan.Cost + way.OffPath * on.Count };
             var isBetter = best is null || plan.Cost < best.Cost;
             if (isBetter) best = plan;
             if (plan.Refused.Count == refused.Count || !isBetter) break;
         }
         if (best is null) _isNarrow = true;
-        return best is { Tracks.Count: > 0 } ? best : null;
+        return best is { Tracks.Count: > 0 } ? best : Nothing();
     }
 
     // The lanes of all groups along one way, each looked at once more as a whole.
-    private Plan Along(List<Pt> way, double offA, double offB, Frame a, Frame b, double outA, double outB, List<Group> groups, Dictionary<Line, (Exit A, Exit B)> exits, List<(string, string)> refused)
+    private Plan Along(List<Pt> way, double offA, double offB, Frame a, Frame b, double outA, double outB, List<Group> groups, Dictionary<Line, (Exit A, Exit B)> exits, List<(string, string)> refused, int asked)
     {
         var plan = new Plan([], [], [], [.. refused], 0);
         var done = new Laid(this);
-        var length = 0.0;
         foreach (var g in groups)
         {
             var (startFan, finishFan) = (Fan(g.FromA, g.Lanes.Select(v => v + offA).ToArray(), g.Mates, out _), Fan(g.FromB, g.Lanes.Select(v => v + offB).ToArray(), g.Mates, out _));
@@ -135,11 +139,18 @@ internal sealed partial class LanePlanner
                 plan.Tracks.AddRange(tracks);
                 plan.Vias.AddRange(holes);
                 kept.Add(line.Net);
-                length += tracks.Sum(t => Distance(Pt.Of(t.Start), Pt.Of(t.End))) / Mm;
+            }
+            // One or two beside nothing are no bus, and only in the way of what the router makes of the rest.
+            if (kept.Count < Math.Min(Fewest, (asked + 1) / 2) && !(kept.Count == 2 && MateOf(kept[0]) is { } two && Eq(two, kept[1])))
+            {
+                plan.Tracks.RemoveAll(t => kept.Any(n => Eq(n, t.NetName)));
+                plan.Vias.RemoveAll(v => kept.Any(n => Eq(n, v.NetName)));
+                plan.Refused.AddRange(kept.Select(n => (n, "It would be alone, or one of two, on its layer.")));
+                continue;
             }
             if (kept.Count > 0) plan.Groups.Add(new LaneGroup(g.Layer, kept, Coord.FromRaw((int)Math.Round(g.Pitch))));
         }
-        return plan with { Cost = length + ViaCost * plan.Vias.Count + LayerCost * plan.Groups.Count + RefusedCost * plan.Refused.Count };
+        return plan with { Cost = plan.Tracks.Sum(t => Distance(Pt.Of(t.Start), Pt.Of(t.End))) / Mm + ViaCost * plan.Vias.Count + LayerCost * plan.Groups.Count + RefusedCost * plan.Refused.Count };
     }
 
     // How far ahead the parts at an end reach, with the room a track has to keep.
@@ -162,7 +173,7 @@ internal sealed partial class LanePlanner
 
     private RoutedVia ViaAt(string net, Pt at, bool inPad = false)
     {
-        var (diameter, hole) = _rules.ViaToUse(net);
+        var (diameter, hole) = ViaSizeOf(net);
         return new RoutedVia(net, at.ToCoordPoint(), diameter, hole, _board.Copper[0].Id, _board.Copper[^1].Id, inPad);
     }
 
@@ -218,20 +229,16 @@ internal sealed partial class LanePlanner
             return null;
         }
         if (!_board.Signal.Contains(end.Shape.Layer)) return null;
-        var (diameter, _) = _rules.ViaToUse(net);
-        var radius = diameter.ToRaw() / 2.0;
+        var radius = ViaSizeOf(net).Diameter.ToRaw() / 2.0;
         var room = radius + WidthOf(net, layer) / 2 + _rules.LargestClearance;
         var (woven, free) = (0, new Dictionary<(int, int), bool>());
-        foreach (var (before, aside) in (_options.ViaInPad == ViaInPad.Freely && !isFarther ? [(0.0, 0.0)] : Array.Empty<(double, double)>()).Concat(ViaPlaces(ahead + radius, most, isFarther ? ahead + 2 * radius + 2 * room : 0)))
+        foreach (var site in SitesOf(net, end, frame, ahead, radius, most, isFarther ? ahead + 2 * radius + 2 * room : 0))
         {
-            var via = new Pt(at.X + before, at.Y + aside);
-            var hole = ViaAt(net, frame.World(via));
-            // So far off that it draws no solder from the pad.
-            if ((before, aside) != (0, 0) && CopperShape.Gap(ShapesOf(hole).First(), end.Shape, 0.1 * Mm).Gap < 0.1 * Mm - 2 || Hit(hole, laid) is not null) continue;
-            var stub = new List<Pt> { at, new(at.X + Math.Sign(before) * Math.Max(0, Math.Abs(before) - Math.Abs(aside)), at.Y), via };
-            if (!IsClear(net, end.Shape.Layer, frame, stub, laid)) continue;
+            var via = at + site.Via;
+            var stub = site.Stub.Select(p => at + p).ToList();
+            if (laid is not null && (laid.Hit(ViaAt(net, frame.World(via))) is not null || Tracks(net, end.Shape.Layer, stub.Select(frame.World)).Any(t => laid.Hit(ShapeOf(t)) is not null))) continue;
             // On the lane's layer it goes straight ahead from there, or back in line with its pad first, where other vias stand between the rows.
-            foreach (var back in aside == 0 ? [0.0] : new[] { 0, -aside })
+            foreach (var back in site.Via.Y == 0 ? [0.0] : new[] { 0, -site.Via.Y })
             {
                 var from = via.X + Math.Abs(back);
                 var run = new List<Pt> { via, new(from, via.Y + back), new(Math.Max(front, via.X + room > front ? Math.Max(from, via.X + room) : from), via.Y + back) };
@@ -241,6 +248,40 @@ internal sealed partial class LanePlanner
             if (laid is not null && woven++ < 4 && Weave(net, layer, frame, via, at.Y, Math.Max(front, via.X + room > front ? via.X + room : front), 1.7 * most, laid, free) is { } woveOut) return new Exit(stub, via, woveOut);
         }
         return null;
+    }
+
+    private (Coord Diameter, Coord Hole) ViaSizeOf(string net) => _board.Grids.For(net) ?? _rules.ViaToUse(net);
+
+    // A place for a via, with the way to it, from the pad on.
+    private sealed record Site(Pt Via, List<Pt> Stub);
+
+    // Where there is room for one beside what is on the board. That is the same for every layer and every try, so it is found once.
+    private IEnumerable<Site> SitesOf(string net, End end, Frame frame, double ahead, double radius, double most, double row)
+    {
+        var key = (end.Pad, frame.Way, frame.IsStart, (long)Math.Round(most), (long)Math.Round(row));
+        if (!_sites.TryGetValue(key, out var known)) _sites[key] = known = ([], Find().GetEnumerator());
+        for (var i = 0; ; i++)
+        {
+            if (i == known.Found.Count)
+            {
+                if (!known.More.MoveNext()) yield break;
+                known.Found.Add(known.More.Current);
+            }
+            yield return known.Found[i];
+        }
+
+        IEnumerable<Site> Find()
+        {
+            foreach (var (before, aside) in (_options.ViaInPad == ViaInPad.Freely && row == 0 ? [(0.0, 0.0)] : Array.Empty<(double, double)>()).Concat(ViaPlaces(ahead + radius, most, row)))
+            {
+                var site = new Site(new Pt(before, aside), [default, new(Math.Sign(before) * Math.Max(0, Math.Abs(before) - Math.Abs(aside)), 0), new(before, aside)]);
+                var at = frame.Of(end.At);
+                var hole = ViaAt(net, frame.World(at + site.Via));
+                // So far off that it draws no solder from the pad.
+                if ((before, aside) != (0, 0) && CopperShape.Gap(ShapesOf(hole).First(), end.Shape, 0.1 * Mm).Gap < 0.1 * Mm - 2 || Hit(hole, null) is not null) continue;
+                if (IsClear(net, end.Shape.Layer, frame, site.Stub.Select(p => at + p).ToList(), null)) yield return site;
+            }
+        }
     }
 
     // The shortest way ahead, straight on or askew, between what is there; it comes out as near to where it should as it can.

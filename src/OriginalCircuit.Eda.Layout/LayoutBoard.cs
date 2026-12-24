@@ -75,6 +75,8 @@ internal sealed class LayoutBoard
     public CopperArea? Edge { get; }
     public CopperArea[] Cutouts { get; } = [];
     public List<(IPcbKeepout Keepout, CopperArea Area)> Keepouts { get; }
+    private GridVias? _grids;
+    public GridVias Grids => _grids ??= new GridVias(Board, Rules);
 
     // An outline's corners, its arcs as short lines.
     public static Pt[] Flatten(IReadOnlyList<PcbOutlineEdge> edges)

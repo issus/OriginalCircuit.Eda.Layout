@@ -109,6 +109,13 @@ An open via in a small pad draws the solder away. `freely` is for boards made wi
 The board file does not tell the maker: a note says how many vias need it, and you have to pass that on. Ask before you use it. For ball grids of 0.5 mm pitch and less
 there is often no other way.
 
+## Vias in ball grids
+
+Vias get the size their rule prefers, or a larger one for a current. Between the balls of a grid that is often too large. There `fanOut`, `route` and
+`bus` take the largest that fits and leaves a track a way between two of them, if the rule's least allows one: one the board has already, or a usual size such as
+0.45 mm with a 0.2 mm hole. So give the via rule its range, [least, usual, most], and not one size: `rule` changes it. Signals that end in such a grid
+have the small vias all along, supplies only where the usual one finds no place.
+
 ## Fanning out
 
 Under parts with many rows of pads, lead the inner pads down before you route:
@@ -162,7 +169,9 @@ how many nets are left for the router:
   if lengths are to be matched afterwards, or against coupling.
 - Pairs lie side by side at the gap of their rule.
 - A note such as "no lane for D3: Its pads lie in another order at the two ends" tells what to change: the order of the pins, or one layer more.
-  "There is no way as wide as the lanes" means that something stands in the way, or that `corridor` is too wide.
+  "There is no way as wide as the lanes" means that something stands in the way, or that `corridor` is too wide. Fewer than three lanes on a layer are
+  not laid ("It would be alone"), unless the bus has only a few nets: the router finds a better way for those.
+- On a full board, as between a processor and its memory among other tracks, there is often no room for lanes. The router then does it net by net, and the outcome says so.
 - Look at the picture afterwards. If only some of the nets have lanes, take all of them up (`"replace": true`) and give another layer or a `path`,
   rather than keep a bus of which half goes its own way.
 - One layer for each group of a memory bus, over ground, is better than all groups over all layers. The router keeps fast groups together by
