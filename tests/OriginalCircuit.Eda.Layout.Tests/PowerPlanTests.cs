@@ -60,6 +60,24 @@ public class PowerPlanTests
     }
 
     [Fact]
+    public void Two_grounds_divide_a_board_that_is_routed_as_though_it_were_not()
+    {
+        var b = new TestBoard(40, 30);
+        for (var y = 5; y <= 25; y += 5)
+        {
+            b.AddPad("AGND", 5, y);
+            b.AddPad("PGND", 35, y);
+        }
+        double[] Sizes() => PowerPlan.Make(b).Areas.OrderBy(a => a.NetName).ThenBy(a => a.Layer).Select(a => Math.Round(a.Size)).ToArray();
+        var before = Sizes();
+        Assert.Equal(4, before.Length);
+        for (var y = 2.5; y < 30; y += 2.5) b.CreateTrack(P(1, y), P(39, y), Mm(0.2), 1, $"S{y}");
+        b.CreateTrack(P(12, 1), P(12, 29), Mm(0.2), 2, "ACROSS");
+        Assert.Equal(before, Sizes());
+        Assert.Empty(PowerPlan.Make(b).Gaps);
+    }
+
+    [Fact]
     public void Supplies_share_their_layer_and_reach_all_their_pads()
     {
         var b = new TestBoard(40, 30, 4);

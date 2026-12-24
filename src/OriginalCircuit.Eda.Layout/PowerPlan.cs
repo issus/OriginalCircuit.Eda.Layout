@@ -212,7 +212,7 @@ public sealed class PowerPlan
             claims.Add(new CopperShares.Claim { Net = net, Number = claims.Count + 1, Slots = Enumerable.Range(0, layers.Length).ToArray(), Radius = Math.Max(0.5, WidthOf(net, layers[0]) / 2 / cell), Places = places });
         }
         var numbers = claims.ToDictionary(c => c.Net, c => c.Number, StringComparer.OrdinalIgnoreCase);
-        for (var slot = 0; slot < layers.Length; slot++) Close(shares, slot, layers[slot], low, high, numbers);
+        for (var slot = 0; slot < layers.Length; slot++) Close(shares, slot, layers[slot], low, high, numbers, use == PowerAreaUse.Ground);
         shares.Share(claims, 40);
         Report(shares, claims, layers, use);
     }
@@ -245,9 +245,11 @@ public sealed class PowerPlan
         return _options.Amperes?.Invoke(net) is { } told and > 0 ? For(told) : _options.Supplies?.Invoke(net)?.Amperes is { } drawn and > 0 ? Math.Max(For(drawn), _options.Width.ToRaw()) : _options.Width.ToRaw();
     }
 
-    // Closes what no copper can be in: past the edge, in cutouts, keepouts and others' zones, and round others' copper and holes.
-    private void Close(CopperShares shares, int slot, int layer, Pt low, Pt high, IReadOnlyDictionary<string, int> numbers)
+    // Closes what no copper can be in: past the edge, in cutouts, keepouts and others' zones, and round others' copper and holes. What
+    // is poured flows round the tracks and vias of others: where a ground is to be they are no walls, on a board that is routed already.
+    private void Close(CopperShares shares, int slot, int layer, Pt low, Pt high, IReadOnlyDictionary<string, int> numbers, bool isGround)
     {
+        var shapes = _board.Shapes.Where(s => s.Layer == layer && s.Kind != PcbScopeTest.Zone && !(isGround && s.Source is (IPcbTrack or IPcbArc or IPcbVia) && !(s.Net is { } n && numbers.ContainsKey(n)))).ToList();
         var margin = numbers.Keys.Select(n => (double)(_board.Rules.EdgeClearance(n, layer, PcbScopeTest.Zone) ?? 0)).DefaultIfEmpty(0).Max();
         var zones = _board.Board.Zones.Where(z => z.Layers.Contains(layer) && z.Outline.Count >= 3 && z.NetName is { } n && _board.Rules.RoleOf(n) != NetRole.Ground)
             .Select(z => new CopperArea(LayoutBoard.Flatten(z.Outline))).ToList();
@@ -258,7 +260,7 @@ public sealed class PowerPlan
             if (!_board.Edge!.Contains(at) || _board.Edge.GapToEdges(Disc(at, layer), margin + 1).Gap < margin || _board.Cutouts.Any(c => c.Contains(at) || c.GapToEdges(Disc(at, layer), margin + 1).Gap < margin)
                 || keepouts.Any(k => k.Contains(at)) || zones.Any(z => z.Contains(at))) shares.Shut(slot, square);
         }
-        foreach (var s in _board.Shapes.Where(s => s.Layer == layer && s.Kind != PcbScopeTest.Zone))
+        foreach (var s in shapes)
         {
             var number = s.Net is { } net && !s.IsBareHole ? numbers.GetValueOrDefault(net) : 0;
             var gap = numbers.Keys.Where(n => !string.Equals(n, s.Net, StringComparison.OrdinalIgnoreCase)).Select(n => _board.Rules.Clearance(new CopperShape { Source = this, Kind = PcbScopeTest.Zone, Layer = layer, Net = n }, s)).DefaultIfEmpty(0).Max();
@@ -266,7 +268,7 @@ public sealed class PowerPlan
                 if (number > 0) shares.Reserve(slot, square, number);
                 else shares.Shut(slot, square);
         }
-        foreach (var s in _board.Shapes.Where(s => s.Layer == layer && s.Kind != PcbScopeTest.Zone && !s.IsBareHole && s.Net is not null && numbers.ContainsKey(s.Net)))
+        foreach (var s in shapes.Where(s => !s.IsBareHole && s.Net is not null && numbers.ContainsKey(s.Net)))
             foreach (var square in shares.Near(s, 0)) shares.Give(slot, square, numbers[s.Net!]);
     }
 
@@ -408,7 +410,7 @@ public sealed class PowerPlan
         }).ToList();
         // A pad that would stick out of copper led to its edge is led to by its middle.
         bool IsWide(CopperShape s, double reach) => reach >= _options.LoopReach.ToRaw() && double.Hypot(s.MaxX - s.MinX, s.MaxY - s.MinY) / 2 > reach;
-        Close(shares, 0, layer, low, high, numbers);
+        Close(shares, 0, layer, low, high, numbers, false);
         shares.Share(claims, 40);
         var before = _areas.Count;
         Report(shares, claims, [layer], PowerAreaUse.Loop);
