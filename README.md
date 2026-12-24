@@ -17,7 +17,10 @@ eda-layout rules Board.PcbDoc --project Board.PrjPcb            the design rules
 eda-layout currents Board.PrjPcb                                what flows in its supplies, by what each part draws
 ```
 
-[Checking and editing a board from the command line](guides/agents/editing-boards.md) tells how, for people and for agents. The tool
+The [guides](guides/agents/README.md) tell how, for people and for agents: [laying out a whole board](guides/agents/laying-out-a-board.md),
+[editing one](guides/agents/editing-boards.md), [routing](guides/agents/routing.md) and its parameters,
+[rules and currents from the schematics](guides/agents/rules-and-currents.md), and references for every [edit](guides/agents/edits.md),
+[command](guides/agents/commands.md) and [check](guides/agents/checks.md). The tool
 is in `tools/` and opens Altium boards through AltiumSharp; another format needs one more case in `BoardFile`.
 
 ## Routing

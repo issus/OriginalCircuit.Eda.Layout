@@ -12,4 +12,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- What GuideTests holds against the code. -->
+  <ItemGroup>
+    <None Include="..\..\guides\agents\*.md" LinkBase="guides" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\tools\OriginalCircuit.Eda.Layout.Cli\*.cs" LinkBase="guides\cli" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
