@@ -75,6 +75,14 @@ four times `SupplyWidth`, beyond which it wants an area.
 new RoutingOptions { Buses = [new RoutingBus(["D0", "D1", "D2", "D3"]) { Path = [from, corner, to] }] }
 ```
 
+`BusLanes` goes further where the nets lead from one place to another: even lanes at one distance from end to end, with bends one within the
+other, each net on one layer with no vias but those at its pads. What has no lane is told with the reason, and left to the router:
+
+```csharp
+var lanes = BusLanes.Plan(board, nets, new LaneOptions { Layers = [1, 3] });
+lanes.Apply(board);                     // lanes.Refused says which nets have none
+```
+
 Large parts are best led out first. `FanOut` gives each pad in the middle of a ball grid, and each supply pad, a via of its own beside it:
 
 ```csharp

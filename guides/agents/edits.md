@@ -254,14 +254,19 @@ Routes what is open. What each field does, and when to change it, is in [Routing
 
 ### bus
 
-Routes nets side by side, along a path when one is given: see [Buses](routing.md#buses).
+Lays nets that lead from one place to another as even lanes, along a path when one is given: see [Buses](routing.md#buses). Nets that find no
+lane are routed one by one afterwards, and the notes say why.
 
 | Field | Default | What it is |
 |-------|---------|------------|
-| `nets` | | The nets, in the order to route them |
-| `path` | found by the router | Two places or more: the middle of the strip, from near one end to near the other |
-| `corridor` | a third more than they need on one layer | How wide the strip is |
-| `layers`, `makeWay`, `replace`, `seconds`, `viaCost`, `rounds` | as in `route` | |
+| `nets` | | The nets. Their order does not matter for lanes: they lie as their pads do |
+| `path` | found | Two places or more: the middle of the lanes, from near one end to near the other |
+| `corridor` | as narrow as is good | How wide the lanes of a layer are together. More sets them farther apart |
+| `layers` | the signal layers their rules allow | Where they may run, the one to fill first in front |
+| `viaInPad` | `lastResort` | `freely` sets the vias into the pads, for boards made for it |
+| `lanes` | true | false routes all of them with the router, side by side but not as even lanes |
+| `replace` | false | Takes up the nets' own routing first. Nets that are routed in part get no lane without it |
+| `makeWay`, `seconds`, `viaCost`, `rounds` | as in `route` | For those that are routed one by one |
 
 ```json
 [{ "do": "bus", "nets": ["D0", "D1", "D2", "D3"], "path": [[12, 30], [28, 30], [40, 18]], "corridor": 3, "layers": "L3" }]

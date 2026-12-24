@@ -387,13 +387,26 @@ internal sealed class EditRunner
         {
             Path = a.Has("path") ? a.Places("path", 2).Select(p => p.At).ToList() : [], Corridor = a.MmOr("corridor"), Layers = a.Has("layers") ? a.Layers("layers") : null,
         };
-        return Route(a, bus);
+        if (!a.Flag("lanes", true)) return Route(a, bus);
+        if (a.Flag("replace", false)) Notes.Add($"took up {Tally(TakeRouting(bus.Nets))} first");
+        var result = BusLanes.Plan(_board, bus.Nets, new LaneOptions
+        {
+            Layers = bus.Layers, Path = bus.Path, Corridor = bus.Corridor, LayerUses = _uses, ViaInPad = a.Choice("viaInPad", ViaInPad.LastResort), Areas = [.. _keepOff, .. _keptOut], MayUse = MayUse,
+        });
+        result.Apply(_board);
+        Changed();
+        foreach (var g in result.Refused.GroupBy(r => r.Reason)) Notes.Add($"no lane for {string.Join(", ", g.Select(r => r.NetName))}: {g.Key.TrimEnd('.')}");
+        var lanes = result.Groups.Count == 0 ? "no lanes" : $"{result.Groups.Sum(g => g.NetNames.Count)} lanes, {string.Join(", ", result.Groups.Select(g => $"{g.NetNames.Count} on {Name(g.Layer)} {Mm(g.Pitch.ToRaw())} mm apart"))}, with {result.Vias.Count} vias";
+        var joined = BoardConnectivity.Find(_board);
+        return bus.Nets.All(n => !joined.TryGetValue(n, out var islands) || islands.Count < 2) ? $"{lanes}; all is joined" : $"{lanes}; the rest net by net: {Route(a, bus, false)}";
     }
 
-    private string Route(EditArguments a, RoutingBus? bus)
+    private Func<string, int, bool>? MayUse => _reserved.Count == 0 ? null : (net, layer) => !_reserved.Any(r => r.Layers.Contains(layer) && r.Applies(net));
+
+    private string Route(EditArguments a, RoutingBus? bus, bool mayReplace = true)
     {
         var nets = a.Has("nets") ? a.Nets("nets") : null;
-        if (a.Flag("replace", false))
+        if (mayReplace && a.Flag("replace", false))
         {
             if (nets is null) throw new EditException("\"replace\" needs \"nets\"");
             Notes.Add($"took up {Tally(TakeRouting(nets))} first");
@@ -456,7 +469,7 @@ internal sealed class EditRunner
     private string Routed(RoutingOptions options, int rounds)
     {
         var inPads = InPads();
-        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Amperes = Current, Supplies = Drawn, Areas = [.. options.Areas, .. _keepOff, .. _keptOut], MayUse = _reserved.Count == 0 ? null : (net, layer) => !_reserved.Any(r => r.Layers.Contains(layer) && r.Applies(net)) }, rounds, null, _cancellation);
+        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Amperes = Current, Supplies = Drawn, Areas = [.. options.Areas, .. _keepOff, .. _keptOut], MayUse = MayUse }, rounds, null, _cancellation);
         Changed();
         if (InPads() - inPads is > 0 and var more) Notes.Add($"{more} of the vias stand in surface pads: those have to be filled and capped, which the board's maker has to be told");
         if (results.Count == 0) return "nothing could be routed";

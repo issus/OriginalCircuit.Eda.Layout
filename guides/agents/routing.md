@@ -53,10 +53,10 @@ Of the edits `route` and `bus`. All may be left out.
 | `makeWay` | false | Lets tracks that were on the board before move if they wall a net in, and routes those nets again. Pairs stay. Only what leaves less unjoined is kept | A few nets stay open behind routing that need not stay as it is |
 | `replace` | false | Takes up the nets' own routing first. Needs `nets` | You want them routed afresh |
 | `grid` | by widths and gaps, 0.05 to 0.1 mm | The distance between places a track can turn, for what is routed on the grid (`route` only) | Seldom. Finer takes much longer |
-| `viaInPad` | `lastResort` | See [Vias in pads](#vias-in-pads) (`route` only) | The board is made for it |
+| `viaInPad` | `lastResort` | See [Vias in pads](#vias-in-pads) | The board is made for it |
 | `supplyWidth` | 0.5 mm | How wide to make supply tracks whose current is not known, as far as rules and room allow (`route` only) | Small parts (0.3), or a board with more current (1) |
 | `finish` | false | Does what [`finish`](edits.md#finish) does afterwards (`route` only) | It is the last routing of these nets |
-| `path`, `corridor` | | See [Buses](#buses) (`bus` only) | |
+| `path`, `corridor`, `lanes` | | See [Buses](#buses) (`bus` only) | |
 
 Beside the edits, for all of the list:
 
@@ -143,11 +143,28 @@ Nets that belong together and go the same way:
 ]
 ```
 
-- Without `path` the router finds the way, and keeps them side by side. With it they follow the path: from near one end to near the other,
-  as the middle of the strip.
-- `corridor` is how wide the strip is. Left out it is a third more than the nets need on one layer. Give more if lengths are to be matched afterwards.
-- List the nets in the order they lie at their pads: that saves crossings.
-- A net leaves the strip where the way round would be much longer.
+They are laid as lanes: at one distance from each other from end to end, with bends one within the other, straight or at 45 degrees. A net stays
+on one layer, and has no vias but those that lead its pads down to it. The outcome says how many lanes there are on which layer, how far apart, and
+how many nets are left for the router:
+
+```
+1. bus: 30 lanes, 15 on L1-TOP 0.3 mm apart, 15 on L3-SIG 0.3 mm apart, with 30 vias; all is joined
+```
+
+- Lay buses before other nets, while there is room for all of the lanes together. Then route the rest.
+- The nets of one layer have to lie in the same order at both ends. Connectors that face each other as mirror images need one layer for each row
+  and the fewest vias. Two that stand the same way round, joined pin to pin, need two vias a net, as the front row at one is the rear row at the other.
+  Turn a connector or swap its pins if you may.
+- Nets with ends in several places are taken as a bus for each pair of places.
+- With `path` the middle of the lanes follows it: from near one end to near the other. Without it they go the shortest way with few bends. To keep
+  them out of an area give [`keepOut`](edits.md#keepout) first.
+- `corridor` is how wide the lanes of a layer are together. Left out they are a track's width apart, or the clearance if that is more. Give more
+  if lengths are to be matched afterwards, or against coupling.
+- Pairs lie side by side at the gap of their rule.
+- A note such as "no lane for D3: Its pads lie in another order at the two ends" tells what to change: the order of the pins, or one layer more.
+  "There is no way as wide as the lanes" means that something stands in the way, or that `corridor` is too wide.
+- Look at the picture afterwards. If only some of the nets have lanes, take all of them up (`"replace": true`) and give another layer or a `path`,
+  rather than keep a bus of which half goes its own way.
 - One layer for each group of a memory bus, over ground, is better than all groups over all layers. The router keeps fast groups together by
   itself; `bus` is for when you want it otherwise.
 
@@ -238,6 +255,7 @@ You lay the part that matters, and the router does the rest. Each piece is told 
 ## From code
 
 In .NET the router has some more parameters, for programs that use the library themselves. An edit list has no field for those marked "code only".
+The lanes of `bus` are `BusLanes.Plan` with `LaneOptions`; what it refuses is for the router.
 
 | `RoutingOptions` | Default | In a list |
 |------------------|---------|-----------|
