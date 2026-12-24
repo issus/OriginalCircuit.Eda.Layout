@@ -11,7 +11,7 @@ How lists of edits are written is in [Checking and editing from the command line
 - **The project with the schematics** (`.PrjPcb`). Without it the tool does not know which capacitor is for which pin, what makes up a
   converter, what interfaces there are or what anything draws. Give it with `--project` wherever an option for it exists.
 - **The stackup**, with its thicknesses and dielectric constants, if anything has an impedance.
-- **The maker's limits** as design rules: least width and gap, via sizes, distance to the edge.
+- **The maker's limits** as design rules: least width and gap, via sizes, distance to the edge, and [from holes to copper](rules-and-currents.md#copper-beside-holes).
 
 ## What to settle first
 

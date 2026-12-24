@@ -486,7 +486,7 @@ public sealed partial class Autorouter
     private BandNet Prepare(NetPlan plan)
     {
         var net = new BandNet { Plan = plan, Looks = plan.Layers.Select(l => new CopperShape { Source = plan, Kind = PcbScopeTest.Track, Layer = l, Net = plan.Net }).ToArray(), Widths = plan.Widths,
-            ViaLooks = plan.Layers.Select(l => new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = l, Net = plan.Net }).ToArray() };
+            ViaLooks = plan.Layers.Select(l => new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = l, Net = plan.Net, Ring = plan.Ring }).ToArray() };
         // What of the net is on the board for good, joined by what of its tracks cannot be moved.
         foreach (var island in BoardConnectivity.Islands(_board, plan.Net, plan.Routes.SelectMany(r => r.Shapes).ToList()).Where(i => i.Any(s => s.Source is IPcbPad)))
         {
@@ -1002,7 +1002,7 @@ public sealed partial class Autorouter
         var cost = ViaCost(plan.Net);
         foreach (var layer in _board.Signal)
         {
-            var via = new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = layer, Net = plan.Net, Lines = [(at, at)], Radius = plan.ViaDiameter.ToRaw() / 2.0 }.Measure();
+            var via = new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = layer, Net = plan.Net, Lines = [(at, at)], Radius = plan.ViaDiameter.ToRaw() / 2.0, Ring = plan.Ring }.Measure();
             if (Hits(via, _board.Index) || Hits(via, _routed) || OffBoard(via)) return net.Sites[(x, y)] = double.PositiveInfinity;
             if (_board.Index.Near(via, 0).Any(s => s.Kind == PcbScopeTest.SmdPad && Same(s.Net, plan.Net) && Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) < 4 * plan.ViaDiameter.ToRaw() && Touch(s, via)))
             {
@@ -1067,7 +1067,7 @@ public sealed partial class Autorouter
     private List<BandRoute> ViasNear(BandNet net, long x, long y)
     {
         var (plan, at) = (net.Plan, new Pt(x, y));
-        var via = new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = _board.Signal[0], Net = plan.Net, Lines = [(at, at)], Radius = plan.ViaDiameter.ToRaw() / 2.0 }.Measure();
+        var via = new CopperShape { Source = plan, Kind = PcbScopeTest.Via, Layer = _board.Signal[0], Net = plan.Net, Lines = [(at, at)], Radius = plan.ViaDiameter.ToRaw() / 2.0, Ring = plan.Ring }.Measure();
         var near = new List<BandRoute>();
         foreach (var s in _bandVias.Near(via, _rules.LargestClearance + LayoutBoard.Millimetre))
         {
@@ -1215,7 +1215,7 @@ public sealed partial class Autorouter
         var points = new List<(int, Sketch.Vertex, Obstacle)>();
         foreach (var layer in _board.Signal)
         {
-            var shape = new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = layer, Net = plan.Net, Lines = [(new Pt(x, y), new Pt(x, y))], Radius = via.Diameter.ToRaw() / 2.0 }.Measure();
+            var shape = new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = layer, Net = plan.Net, Lines = [(new Pt(x, y), new Pt(x, y))], Radius = via.Diameter.ToRaw() / 2.0, Ring = (via.Diameter - via.HoleSize).ToRaw() / 2.0 }.Measure();
             var of = new Obstacle { Shape = shape, Route = route };
             var v = _maps[layer].Insert(x, y);
             v.Owners.Add(of);

@@ -19,9 +19,13 @@ internal sealed class LayoutBoard
         Signal = Copper.Where(l => l.Kind == PcbLayerKind.Signal).Select(l => l.Id).ToArray();
         Planes = Copper.Where(l => l is { Kind: PcbLayerKind.Plane, PlaneNet: not null }).ToDictionary(l => l.Id, l => l.PlaneNet!);
 
+        Holes = leaveOut is null ? board.GetHoles() : board.GetHoles().Where(h => !leaveOut(h.Source)).ToList();
+        var drilled = new Dictionary<object, PcbHole>(ReferenceEqualityComparer.Instance);
+        if (rules.HolesMatter) foreach (var h in Holes) drilled[h.Source] = h;
         foreach (var c in board.GetCopper().Where(c => leaveOut?.Invoke(c.Source) != true))
             Shapes.Add(new CopperShape
             {
+                Hole = drilled.TryGetValue(c.Source, out var through) ? (Pt.Of(through.Start), Pt.Of(through.End), through.Diameter.ToRaw() / 2.0) : null,
                 Source = c.Source, Kind = c.Kind, Layer = c.Layer, Net = c.NetName, Component = c.Component, Zone = c.Zone,
                 Lines = c.Lines.Select(l => (Pt.Of(l.Start), Pt.Of(l.End))).ToArray(),
                 Areas = c.Areas.Where(a => a.Outline.Count >= 3).Select(a => new CopperArea(a.Outline.Select(Pt.Of).ToArray(),
@@ -29,7 +33,6 @@ internal sealed class LayoutBoard
                 Radius = c.Radius.ToRaw(), Slack = c.Tolerance.ToRaw(),
             }.Measure());
 
-        Holes = leaveOut is null ? board.GetHoles() : board.GetHoles().Where(h => !leaveOut(h.Source)).ToList();
         var covered = Shapes.Select(s => (s.Source, s.Layer)).ToHashSet();
         var parts = new Dictionary<object, IPcbComponent>(ReferenceEqualityComparer.Instance);
         foreach (var c in board.Components) foreach (var p in c.Pads) parts[p] = c;
@@ -128,6 +131,7 @@ internal sealed class LayoutBoard
     // An object in words: "U3 pin 12", "a via of GND".
     public static string Describe(CopperShape s)
     {
+        if (s.IsDrill) return "the hole of " + Describe(new CopperShape { Source = s.Source, Kind = s.Kind, Layer = s.Layer, Net = s.Net, Component = s.Component });
         var net = s.Net is null ? "no net" : s.Net;
         return s.Source switch
         {

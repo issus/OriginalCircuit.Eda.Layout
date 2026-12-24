@@ -87,8 +87,8 @@ public sealed class BoardEdits
         new("pour", "zones? all?", "Pours the zones the edits have touched, those named, or \"all\". What has been touched is poured at the end in any case.", (r, a) => r.PourZones(a)),
         new("padNet", "pad net", "Puts a pad on another net. The schematic has to follow.", (r, a) => r.PadNet(a)),
         new("rules", "voltages? volts? interfaces? parts? library? narrowest? replace?", "Gives the board the design rules its schematics ask for: clearances for the voltages of nets, and impedances, matched lengths, pairs and signal paths for the interfaces its parts have, such as DDR3, USB or HDMI. \"volts\": {\"VBATT\": 50} and \"parts\": {\"J5\": \"USB3\", \"IC2\": \"none\"} tell what they do not; \"library\": [{\"name\": \"DDR3\", \"limits\": {\"single\": {\"ohms\": 45}}}] changes what an interface asks, or adds one; \"narrowest\" is the least track in mm to work out for an impedance. Rules the board has stay as they are, unless \"replace\" gives those of the same name what they would have now.", (r, a) => r.Rules(a)),
-        new("rule", "name clearance? width? diameter? hole? gap? tolerance? delay? length? uncoupled?", "Changes a design rule's limit. Widths, gaps, vias' diameters and holes, and lengths are [least, usual, most] or [least, most].", (r, a) => r.Rule(a)),
-        new("addRule", "name nets? class? clearance? width? diameter? hole? tolerance? delay? length? priority?", "Adds a design rule for nets, a net class or everything.", (r, a) => r.AddRule(a)),
+        new("rule", "name clearance? holeToCopper? width? diameter? hole? gap? tolerance? delay? length? uncoupled?", "Changes a design rule's limit. Widths, gaps, vias' diameters and holes, and lengths are [least, usual, most] or [least, most].", (r, a) => r.Rule(a)),
+        new("addRule", "name nets? class? clearance? holeToCopper? width? diameter? hole? tolerance? delay? length? priority?", "Adds a design rule for nets, a net class or everything.", (r, a) => r.AddRule(a)),
         new("removeRule", "name", "Removes a design rule.", (r, a) => r.RemoveRule(a)),
     ];
 

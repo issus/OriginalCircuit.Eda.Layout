@@ -47,7 +47,7 @@ public sealed class ClearanceProbe
     /// <param name="net">Its net; null for none.</param>
     /// <returns>What is too near, the worst first. Empty when there is room.</returns>
     public IReadOnlyList<ProbeHit> Via(CoordPoint location, Coord diameter, Coord hole, string? net) =>
-        Hits(_board.Copper.Select(l => Shape(PcbScopeTest.Via, l.Id, net, Pt.Of(location), Pt.Of(location), diameter.ToRaw() / 2.0)).ToList(), (location, hole));
+        Hits(_board.Copper.Select(l => Shape(PcbScopeTest.Via, l.Id, net, Pt.Of(location), Pt.Of(location), diameter.ToRaw() / 2.0, hole.ToRaw() / 2.0)).ToList(), (location, hole));
 
     internal LayoutBoard Board => _board;
 
@@ -57,7 +57,7 @@ public sealed class ClearanceProbe
     internal void Add(RoutedVia via)
     {
         foreach (var l in _board.Copper)
-            _board.Index.Add(new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = l.Id, Net = via.NetName, Lines = [(Pt.Of(via.Location), Pt.Of(via.Location))], Radius = via.Diameter.ToRaw() / 2.0 }.Measure());
+            _board.Index.Add(new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = l.Id, Net = via.NetName, Lines = [(Pt.Of(via.Location), Pt.Of(via.Location))], Radius = via.Diameter.ToRaw() / 2.0, Hole = (Pt.Of(via.Location), Pt.Of(via.Location), via.HoleSize.ToRaw() / 2.0) }.Measure());
         _added.Add(new PcbHole(via, via.Location, via.Location, via.HoleSize, true, _board.Copper.Select(l => l.Id).ToList(), via.NetName));
     }
 
@@ -66,8 +66,8 @@ public sealed class ClearanceProbe
 
     private static readonly object Proposed = new();
 
-    private static CopperShape Shape(PcbScopeTest kind, int layer, string? net, Pt a, Pt b, double radius) =>
-        new CopperShape { Source = Proposed, Kind = kind, Layer = layer, Net = net, Lines = [(a, b)], Radius = radius }.Measure();
+    private static CopperShape Shape(PcbScopeTest kind, int layer, string? net, Pt a, Pt b, double radius, double? hole = null) =>
+        new CopperShape { Source = Proposed, Kind = kind, Layer = layer, Net = net, Lines = [(a, b)], Radius = radius, Hole = hole is { } h ? (a, b, h) : null }.Measure();
 
     private static Coord Raw(double v) => Coord.FromRaw((int)Math.Round(v));
 
@@ -80,9 +80,15 @@ public sealed class ClearanceProbe
             {
                 // Poured copper makes way when it is poured again.
                 if (other.Zone is not null || !ClearanceCheck.Differ(s, other)) continue;
-                var required = _board.Rules.Clearance(s, other);
+                var required = _board.Rules.CopperGap(s, other);
                 var (gap, at) = CopperShape.Gap(s, other, required);
-                if (gap + other.Slack + 2 < required)
+                if (gap + other.Slack + 2 >= required)
+                {
+                    foreach (var (drilled, by) in _board.Rules.HolesMatter ? new[] { (s, other), (other, s) } : [])
+                        if (ClearanceCheck.NearHole(_board.Rules, drilled, by) is { } near)
+                            hits.Add(new ProbeHit(other.Source, s.Layer, near.At.ToCoordPoint(), Raw(Math.Max(0, near.Gap)), Raw(near.Required), _board.Rules.ClearanceRule(s, other), LayoutBoard.Describe(ReferenceEquals(drilled, other) ? other.Drill! : other)));
+                }
+                else
                     hits.Add(new ProbeHit(other.Source, s.Layer, at.ToCoordPoint(), Raw(Math.Max(0, gap)), Raw(required), _board.Rules.ClearanceRule(s, other), LayoutBoard.Describe(other)));
             }
             var toEdge = _board.Rules.EdgeClearance(s.Net, s.Layer, s.Kind) ?? 0;

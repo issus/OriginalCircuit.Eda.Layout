@@ -239,7 +239,7 @@ public static class FanOut
                         places.Add((r * (1 + Off(angle) / 360) + (k % 3 == 0 ? 0 : step), at + new Pt(r, 0).Rotate(angle)));
                     }
                 // A via in front of a fast pad would send that net round it, or down through vias of its own.
-                var drawn = new CopperShape { Source = pads, Kind = PcbScopeTest.Via, Layer = shape.Layer, Net = net };
+                var drawn = new CopperShape { Source = pads, Kind = PcbScopeTest.Via, Layer = shape.Layer, Net = net, Ring = (diameter - hole).ToRaw() / 2.0 };
                 foreach (var i in Enumerable.Range(0, places.Count).Where(i => exits.Any(e => e.IsNear(places[i].At, diameter.ToRaw() / 2.0, drawn, layout.Rules)))) places[i] = (places[i].Cost + BeforeFastPad, places[i].At);
                 string? why = null;
                 var closed = options.Areas.Where(a => a.Closes(net, null)).Select(a => new CopperArea(a.Outline.Select(Pt.Of).ToArray())).ToList();

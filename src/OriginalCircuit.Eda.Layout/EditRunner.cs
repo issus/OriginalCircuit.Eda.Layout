@@ -300,7 +300,12 @@ internal sealed class EditRunner
             return at is not { } p || s.Lines.Any(l => NetGraph.Length(Pt.Of(p), CopperShape.Closest(Pt.Of(p), l.A, l.B)) <= s.Radius);
         }
         var gone = new LayoutBoard(_board, new BoardRules(_board)).Shapes.Where(Wanted).GroupBy(s => s.Source, ReferenceEqualityComparer.Instance).Select(g => (Object: g.Key!, g.First().Net)).ToList();
-        if (gone.Count == 0) throw new EditException("there is nothing like that to take up");
+        if (gone.Count == 0)
+        {
+            // As when a list is run again.
+            Notes.Add("nothing is there to take up");
+            return "nothing";
+        }
         if (at is not null && nets is null && gone.Select(g => g.Net ?? "").Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1) throw new EditException($"copper of several nets is there: say which of {string.Join(", ", gone.Select(g => g.Net ?? "no net").Distinct())}");
         Take(gone.Select(g => g.Object).ToList());
         return Tally(gone.Select(g => g.Object)) + $" of {List(gone.Select(g => g.Net ?? "no net"))}";
@@ -738,10 +743,17 @@ internal sealed class EditRunner
         throw new EditException($"{name} is a rule for {string.Join(", ", rules.Select(r => r.Constraint.GetType().Name))}, and none of the fields given is its limit");
     }
 
+    private static readonly PcbScopeTest[] Coppers = [PcbScopeTest.Track, PcbScopeTest.Arc, PcbScopeTest.SmdPad, PcbScopeTest.ThroughHolePad, PcbScopeTest.Via, PcbScopeTest.Fill, PcbScopeTest.Zone, PcbScopeTest.Region, PcbScopeTest.Text];
+    private static bool IsOfHoles(PcbRuleConstraint.KindClearance k) => k.First == PcbScopeTest.Hole || k.Second == PcbScopeTest.Hole;
+
     // A rule's limit with what an edit says of it; null when that is nothing.
     private static PcbRuleConstraint? Limit(EditArguments a, PcbRuleConstraint c) => c switch
     {
-        PcbRuleConstraint.Clearance x when a.Has("clearance") => x with { Gap = a.Mm("clearance") },
+        PcbRuleConstraint.Clearance x when a.Has("clearance") || a.Has("holeToCopper") => x with
+        {
+            Gap = a.MmOr("clearance") ?? x.Gap,
+            ByKind = a.Has("holeToCopper") ? [.. x.ByKind.Where(k => !IsOfHoles(k)), .. a.Mm("holeToCopper") is var gap && gap > Coord.Zero ? Coppers.Select(k => new PcbRuleConstraint.KindClearance(k, PcbScopeTest.Hole, gap)) : []] : x.ByKind,
+        },
         PcbRuleConstraint.EdgeClearance x when a.Has("clearance") => x with { Gap = a.Mm("clearance") },
         PcbRuleConstraint.HoleToHole x when a.Has("clearance") => x with { Gap = a.Mm("clearance") },
         PcbRuleConstraint.ComponentClearance x when a.Has("clearance") => x with { Gap = a.Mm("clearance") },
@@ -760,9 +772,17 @@ internal sealed class EditRunner
         PcbRuleScope scope = new PcbRuleScope.All();
         if (a.Has("class")) scope = new PcbRuleScope.Test(PcbScopeTest.NetClass, _board.Classes.FirstOrDefault(c => c.Kind == PcbClassKind.Net && Same(c.Name, a.Text("class")))?.Name ?? throw new EditException($"the board has no net class {a.Text("class")}"));
         else if (a.Has("nets")) scope = a.Nets("nets").Select(n => (PcbRuleScope)new PcbRuleScope.Test(PcbScopeTest.Net, n)).Aggregate((x, y) => new PcbRuleScope.Or(x, y));
+        if (a.Has("holeToCopper") && !a.Has("clearance")) throw new EditException("\"holeToCopper\" is part of a rule for clearance: give \"clearance\" too");
         if (a.Has("diameter") != a.Has("hole")) throw new EditException("a rule for vias needs both \"diameter\" and \"hole\"");
         var kinds = new PcbRuleConstraint[] { new PcbRuleConstraint.ViaSize(default, default), new PcbRuleConstraint.Clearance(default), new PcbRuleConstraint.TrackWidth(default), new PcbRuleConstraint.MatchedLength(default) { BetweenPairs = true }, new PcbRuleConstraint.Length(default, default) }.Select(c => Limit(a, c)).OfType<PcbRuleConstraint>().ToList();
         if (kinds.Count != 1) throw new EditException("it needs one of \"clearance\", \"width\", \"diameter\" with \"hole\", \"tolerance\", \"delay\" and \"length\"");
+        // It goes before the board's own rule: what that keeps from holes would be lost for these nets.
+        if (kinds[0] is PcbRuleConstraint.Clearance { ByKind.Count: 0 } mine && !a.Has("holeToCopper")
+            && _board.DesignRules.Where(r => r is { Enabled: true, Constraint: PcbRuleConstraint.Clearance }).OrderByDescending(r => r.Priority).FirstOrDefault(r => ((PcbRuleConstraint.Clearance)r.Constraint).ByKind.Any(IsOfHoles)) is { } general)
+        {
+            kinds[0] = mine with { ByKind = ((PcbRuleConstraint.Clearance)general.Constraint).ByKind.Where(IsOfHoles).ToList() };
+            Notes.Add($"it keeps copper as far from holes as rule {general.Name} does; \"holeToCopper\" gives it another distance");
+        }
         _board.AddDesignRule(new PcbDesignRule(name, kinds[0], scope) { Priority = (int)(a.NumberOr("priority") ?? 1) });
         Changed();
         return name;

@@ -67,6 +67,7 @@ public sealed partial class Autorouter
         public bool Carries => Needed is not null;
         public IReadOnlyDictionary<int, UsualTrack> Usual { get; init; } = new Dictionary<int, UsualTrack>();   // by layer, whatever it carries
         public (Coord Diameter, Coord Hole) UsualVia { get; init; }
+        public double Ring => (ViaDiameter - ViaHole).ToRaw() / 2.0;      // the copper round its vias' holes
         public (Coord Diameter, Coord Hole)? GridVia { get; init; }    // a smaller one for between the balls of a grid
         public bool IsSupply { get; init; }
         public bool IsGiven { get; init; }                         // whether its width was asked for
@@ -846,9 +847,9 @@ public sealed partial class Autorouter
         {
             var slot = Array.IndexOf(net.Layers, layer);
             var track = new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = net.Net };
-            var via = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net };
+            var via = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net, Ring = net.Ring };
             var track2 = pair is null ? track : new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = pair.N.Net };
-            var via2 = pair is null ? via : new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = pair.N.Net };
+            var via2 = pair is null ? via : new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = pair.N.Net, Ring = net.Ring };
             double Clear(CopperShape one, CopperShape other, CopperShape s) => pair is null || Same(s.Net, other.Net) && !s.IsBareHole ? _rules.Clearance(one, s)
                 : Same(s.Net, one.Net) && !s.IsBareHole ? _rules.Clearance(other, s) : Math.Max(_rules.Clearance(one, s), _rules.Clearance(other, s));
             foreach (var index in new[] { _board.Index, _routed })
@@ -1028,7 +1029,7 @@ public sealed partial class Autorouter
                 route.Shapes.Add(new CopperShape { Source = route, Kind = PcbScopeTest.Track, Layer = layer, Net = route.Net.Net, Lines = [(a, b)], Radius = width / 2 }.Measure());
         foreach (var via in route.Vias)
             foreach (var layer in _board.Signal)
-                route.Shapes.Add(new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = layer, Net = route.Net.Net, Lines = [(Pt.Of(via.Location), Pt.Of(via.Location))], Radius = via.Diameter.ToRaw() / 2.0 }.Measure());
+                route.Shapes.Add(new CopperShape { Source = via, Kind = PcbScopeTest.Via, Layer = layer, Net = route.Net.Net, Lines = [(Pt.Of(via.Location), Pt.Of(via.Location))], Radius = via.Diameter.ToRaw() / 2.0, Ring = (via.Diameter - via.HoleSize).ToRaw() / 2.0 }.Measure());
     }
 
     private static List<Pt> Whole(List<Pt> points)

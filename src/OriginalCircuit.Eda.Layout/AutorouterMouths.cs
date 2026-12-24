@@ -271,7 +271,7 @@ public sealed partial class Autorouter
         // A via clear of its pad, and the way to it.
         Wiring? Led(NetPlan net, CopperShape pad, Pt from, Pt at)
         {
-            var disc = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net, Lines = [(at, at)], Radius = net.ViaDiameter.ToRaw() / 2.0 }.Measure();
+            var disc = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net, Lines = [(at, at)], Radius = net.ViaDiameter.ToRaw() / 2.0, Ring = net.Ring }.Measure();
             if (CopperShape.Gap(disc, pad, LayoutBoard.Millimetre).Gap < 0.05 * LayoutBoard.Millimetre || !IsViaFree(net, at)) return null;
             if (Lines(from, at, null).FirstOrDefault(l => IsFree(net, layer, l, width)) is not { } line) return null;
             var via = new RoutedVia(net.Net, at.ToCoordPoint(), net.ViaDiameter, net.ViaHole, _board.Copper[0].Id, _board.Copper[^1].Id, false);
@@ -285,7 +285,7 @@ public sealed partial class Autorouter
     {
         foreach (var layer in _board.Signal)
         {
-            var disc = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net, Lines = [(at, at)], Radius = net.ViaDiameter.ToRaw() / 2.0 }.Measure();
+            var disc = new CopperShape { Source = net, Kind = PcbScopeTest.Via, Layer = layer, Net = net.Net, Lines = [(at, at)], Radius = net.ViaDiameter.ToRaw() / 2.0, Ring = net.Ring }.Measure();
             if (Hits(disc, _board.Index) || _keepAll && Hits(disc, _routed) || OffBoard(disc)) return false;
         }
         double hole = net.ViaHole.ToRaw() / 2.0, gap = HoleGap(net.Net) - 1;

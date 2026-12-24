@@ -383,6 +383,17 @@ public class EditTests
     }
 
     [Fact]
+    public void Taking_up_what_is_not_there_does_not_stop_a_list()
+    {
+        var b = TwoChips();
+        Run(b, """[{"do": "delete", "nets": "B"}]""");
+        var again = Run(b, """[{"do": "delete", "nets": "B"}, {"do": "track", "points": ["R1.2", "R2.1"], "layer": 1}]""");
+        Assert.True(again.IsComplete);
+        Assert.Equal(["nothing", "nothing is there to take up"], [again.Edits[0].Message, .. again.Edits[0].Notes]);
+        Assert.NotEmpty(b.TrackList);
+    }
+
+    [Fact]
     public void A_rule_can_give_vias_a_range_of_sizes()
     {
         var b = TwoChips();

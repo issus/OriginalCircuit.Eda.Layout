@@ -32,15 +32,33 @@ public static class ClearanceCheck
     {
         var number = new Dictionary<CopperShape, int>(ReferenceEqualityComparer.Instance);
         for (var i = 0; i < layout.Shapes.Count; i++) number[layout.Shapes[i]] = i;
+        var told = new HashSet<(object, object, int)>();
         foreach (var a in layout.Shapes)
             foreach (var b in layout.Index.Near(a, layout.Rules.LargestClearance).ToList())
             {
                 if (number[b] <= number[a] || !Differ(a, b)) continue;
-                var required = layout.Rules.Clearance(a, b);
+                var required = layout.Rules.CopperGap(a, b);
                 var (gap, at) = CopperShape.Gap(a, b, required);
-                if (gap + a.Slack + b.Slack + 2 >= required || layout.Rules.LeftToFootprint(a, b)) continue;
-                yield return (a, b, gap, at, required);
+                if (gap + a.Slack + b.Slack + 2 < required)
+                {
+                    if (!layout.Rules.LeftToFootprint(a, b)) yield return (a, b, gap, at, required);
+                    continue;
+                }
+                if (!layout.Rules.HolesMatter) continue;
+                foreach (var (drilled, other) in new[] { (a, b), (b, a) })
+                    if (NearHole(layout.Rules, drilled, other) is { } near && told.Add((drilled.Source, other.Source, a.Layer)))
+                        yield return (drilled.Drill!, other, near.Gap, near.At, near.Required);
             }
+    }
+
+    // Whether the hole through one shape is nearer another shape than a rule for holes allows: a drill may wander. What is within a
+    // component is its footprint's business.
+    internal static (double Gap, Pt At, double Required)? NearHole(BoardRules rules, CopperShape drilled, CopperShape other)
+    {
+        if (drilled.Hole is null || drilled.Component is not null && ReferenceEquals(drilled.Component, other.Component)) return null;
+        if (rules.HoleGap(drilled, other) is not (> 0 and var required)) return null;
+        var (gap, at) = CopperShape.Gap(drilled.Drill!, other, required);
+        return gap + other.Slack + 2 < required ? (gap, at, required) : null;
     }
 
     // Whether two shapes have to keep apart. What a component is made of is its footprint's business.

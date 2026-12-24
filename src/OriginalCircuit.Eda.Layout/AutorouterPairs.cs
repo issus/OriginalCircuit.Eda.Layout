@@ -63,8 +63,8 @@ public sealed partial class Autorouter
                 layers.Add(layer);
             }
             if (layers.Count == 0) continue;
-            var via = new CopperShape { Source = p, Kind = PcbScopeTest.Via, Layer = layers[0], Net = p.Net };
-            var via2 = new CopperShape { Source = n2, Kind = PcbScopeTest.Via, Layer = layers[0], Net = n2.Net };
+            var via = new CopperShape { Source = p, Kind = PcbScopeTest.Via, Layer = layers[0], Net = p.Net, Ring = p.Ring };
+            var via2 = new CopperShape { Source = n2, Kind = PcbScopeTest.Via, Layer = layers[0], Net = n2.Net, Ring = n2.Ring };
             var plan = new PairPlan
             {
                 Name = pair.Name, P = p, N = n2, Sides = sides.ToArray(), LeastSides = least.ToArray(), MaxUncoupled = uncoupled,

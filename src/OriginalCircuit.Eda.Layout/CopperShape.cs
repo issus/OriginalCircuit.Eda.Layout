@@ -174,7 +174,9 @@ internal sealed class CopperShape
     public IPcbComponent? Component { get; init; }
     public IPcbZone? Zone { get; init; }
     public bool IsBareHole { get; init; }                // a hole with no copper round it here: nothing may cross it, its own net included
+    public bool IsDrill { get; init; }                   // the hole of something that does have copper here, by itself
     public int Rules = -1;                               // what the clearance rules see of it (see BoardRules)
+    public int HoleRules = -1;                           // and of the hole through it
     public int Stamp;                                    // the last index query that met it
     public (Pt A, Pt B)[] Lines { get; init; } = [];
     public CopperArea[] Areas { get; init; } = [];
@@ -184,6 +186,24 @@ internal sealed class CopperShape
     public double MinY { get; private set; }
     public double MaxX { get; private set; }
     public double MaxY { get; private set; }
+
+    // The hole drilled through this copper: a line, for a slot, and how far it reaches from that.
+    public (Pt A, Pt B, double Radius)? Hole { get; init; }
+
+    // The least copper round that hole; null for what has none.
+    public double? Ring { get => _ring ??= Hole is { } h ? Math.Max(0, Math.Min(Within(h.A), Within(h.B)) - h.Radius) : null; init => _ring = value; }
+    private double? _ring;
+
+    // That hole as a shape of its own.
+    public CopperShape? Drill => Hole is not { } h ? null : _drill ??= new CopperShape
+    {
+        Source = Source, Kind = Kind, Layer = Layer, Net = Net, Component = Component, IsBareHole = true, IsDrill = true, Lines = [(h.A, h.B)], Radius = h.Radius,
+    }.Measure();
+    private CopperShape? _drill;
+
+    // How far a place is inside this copper's edge; less than nothing outside it.
+    private double Within(Pt p) => Lines.Select(l => Radius - SegmentDistance(p, p, l.A, l.B).D)
+        .Concat(Areas.Select(a => (a.Contains(p) ? 1 : -1) * a.Edges.Min(e => SegmentDistance(p, p, e.A, e.B).D) + Radius)).DefaultIfEmpty(0).Max();
 
     public CopperShape Measure()
     {

@@ -26,7 +26,7 @@ public sealed partial class BoardRules
     private readonly Dictionary<Subject, int> _subjects = new();
     private readonly Dictionary<string, int> _signatures = new();
     private readonly List<(bool?[] First, bool?[] Second, PcbScopeTest Kind)> _seen = [];
-    private readonly Dictionary<long, double> _gaps = new();
+    private readonly Dictionary<(int, int, bool), double> _gaps = new();
     private readonly double _default;
 
     // What a scope can ask about.
@@ -65,6 +65,7 @@ public sealed partial class BoardRules
         _clearances = _rules.Where(r => r.Constraint is PcbRuleConstraint.Clearance).ToList();
         _padsMatter = _clearances.Any(r => Asks(r.Scope) || Asks(r.SecondScope));
         _default = (defaultClearance ?? Coord.FromMm(0.2)).ToRaw();
+        HolesMatter = _clearances.Any(r => ((PcbRuleConstraint.Clearance)r.Constraint).ByKind.Any(k => k.First == PcbScopeTest.Hole || k.Second == PcbScopeTest.Hole));
         LargestClearance = _clearances.Select(r => (PcbRuleConstraint.Clearance)r.Constraint)
             .SelectMany(c => c.ByKind.Select(k => (double)k.Gap.ToRaw()).Append(c.Gap.ToRaw())).Append(_default).Max();
 
@@ -95,6 +96,9 @@ public sealed partial class BoardRules
 
     // No two objects are to be kept farther apart than this.
     internal double LargestClearance { get; }
+
+    // Whether a rule has a distance from drilled holes to copper, which then goes for those with copper round them too.
+    internal bool HolesMatter { get; }
 
     private bool In(PcbClassKind kind, string? name, string? member) =>
         name is not null && member is not null && _classes.TryGetValue((kind, name.ToUpperInvariant()), out var members) && members.Contains(member);
@@ -177,8 +181,8 @@ public sealed partial class BoardRules
         var first = _clearances.Select(r => Covers(r.Scope, s)).ToArray();
         var second = _clearances.Select(r => Covers(r.SecondScope, s)).ToArray();
         static char Mark(bool? b) => b is null ? '?' : b.Value ? '1' : '0';
-        // A hole without copper is no pad: it keeps the plain gap, whatever a rule asks between pads and tracks.
-        var kind = s.IsBareHole ? (PcbScopeTest)(-1) : s.Kind;
+        // A hole is no pad: it keeps the rule's distance for holes, or the plain gap where there is none, whatever is asked between pads and tracks.
+        var kind = s.IsBareHole ? PcbScopeTest.Hole : s.Kind;
         var key = $"{(int)kind}:{string.Concat(first.Select(Mark))}{string.Concat(second.Select(Mark))}";
         if (!_signatures.TryGetValue(key, out id))
         {
@@ -200,15 +204,35 @@ public sealed partial class BoardRules
     }
 
     private int SignatureOf(CopperShape s) => s.Rules >= 0 ? s.Rules
-        : s.Rules = SignatureOf(new Subject(s.Kind, s.Net, s.Layer, s.Component, s.Zone, _padsMatter && s.Source is IPcbPad p ? $"{s.Component?.Designator}-{p.Designator}" : null, IsBareHole: s.IsBareHole));
+        : s.Rules = SignatureOf(SubjectOf(s));
+
+    private Subject SubjectOf(CopperShape s) => new(s.Kind, s.Net, s.Layer, s.Component, s.Zone, _padsMatter && s.Source is IPcbPad p ? $"{s.Component?.Designator}-{p.Designator}" : null, IsBareHole: s.IsBareHole);
 
     private readonly Dictionary<(string, int), double> _pairLeast = new();
 
-    // The distance to keep between two shapes on different nets, in raw units. The tracks and vias of a pair keep to the pair's
-    // own gap where that is less.
+    // The distance to keep between two shapes on different nets, in raw units, with what the holes through them ask for.
     internal double Clearance(CopperShape a, CopperShape b)
     {
-        var gap = Between(a, b);
+        var gap = CopperGap(a, b);
+        if (!HolesMatter) return gap;
+        if (a.Ring is { } round) gap = Math.Max(gap, HoleGap(a, b) - round);
+        if (b.Ring is { } other) gap = Math.Max(gap, HoleGap(b, a) - other);
+        return gap;
+    }
+
+    // The distance from the edge of the hole through one shape to another shape; 0 where no rule has one.
+    internal double HoleGap(CopperShape drilled, CopperShape other)
+    {
+        if (!HolesMatter || drilled.IsBareHole || other.IsBareHole) return 0;
+        if (drilled.HoleRules < 0) drilled.HoleRules = SignatureOf(SubjectOf(drilled) with { IsBareHole = true });
+        return Between(drilled.HoleRules, SignatureOf(other), true);
+    }
+
+    // The distance to keep between the copper of two shapes on different nets. The tracks and vias of a pair keep to the pair's
+    // own gap where that is less.
+    internal double CopperGap(CopperShape a, CopperShape b)
+    {
+        var gap = Between(SignatureOf(a), SignatureOf(b), false);
         if (_pairOfNet.Count == 0 || a.Net is null || b.Net is null || !Runs(a) || !Runs(b) || !_pairOfNet.TryGetValue(a.Net, out var pair)
             || !string.Equals(pair, _pairOfNet.GetValueOrDefault(b.Net), StringComparison.OrdinalIgnoreCase)) return gap;
         if (!_pairLeast.TryGetValue((pair, a.Layer), out var least))
@@ -217,11 +241,11 @@ public sealed partial class BoardRules
         static bool Runs(CopperShape s) => s.Kind is PcbScopeTest.Track or PcbScopeTest.Arc or PcbScopeTest.Via;
     }
 
-    private double Between(CopperShape a, CopperShape b)
+    // For the hole of something with copper round it, only what a rule has for holes: its copper keeps the plain gap.
+    private double Between(int x, int y, bool isForHole)
     {
-        int x = SignatureOf(a), y = SignatureOf(b);
         if (x > y) (x, y) = (y, x);
-        var key = ((long)x << 32) | (uint)y;
+        var key = (x, y, isForHole);
         if (_gaps.TryGetValue(key, out var gap)) return gap;
         var (a1, a2, kindA) = _seen[x];
         var (b1, b2, kindB) = _seen[y];
@@ -232,13 +256,13 @@ public sealed partial class BoardRules
             var other = And(a2[i], b1[i]);
             if (one == false && other == false) continue;
             var c = (PcbRuleConstraint.Clearance)_clearances[i].Constraint;
-            double asked = c.Gap.ToRaw();
+            double asked = isForHole ? 0 : c.Gap.ToRaw();
             foreach (var k in c.ByKind)
                 if (Is(k.First, kindA) && Is(k.Second, kindB) || Is(k.First, kindB) && Is(k.Second, kindA)) asked = k.Gap.ToRaw();
             if (one == true || other == true) sure = asked;
             else maybe = Math.Max(maybe, asked);
         }
-        return _gaps[key] = Math.Max(maybe, sure < 0 ? _default : sure);
+        return _gaps[key] = Math.Max(maybe, sure >= 0 ? sure : isForHole ? 0 : _default);
 
         static bool? And(bool? p, bool? q) => p == false || q == false ? false : p is null || q is null ? null : true;
         static bool Is(PcbScopeTest asked, PcbScopeTest kind) => asked == kind || asked == PcbScopeTest.Pad && kind is PcbScopeTest.SmdPad or PcbScopeTest.ThroughHolePad && asked == PcbScopeTest.Pad;
@@ -389,7 +413,7 @@ public sealed partial class BoardRules
             Role = RoleOf(net),
             MayRoute = MayRoute(net, layer),
             Width = gap?.Width ?? (HasPairRule(net, layer) && gap is null ? null : TrackWidth(net, layer)),
-            Clearance = Coord.FromRaw((int)Math.Round(Between(new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = net }, other))),
+            Clearance = Coord.FromRaw((int)Math.Round(CopperGap(new CopperShape { Source = net, Kind = PcbScopeTest.Track, Layer = layer, Net = net }, other))),
             ViaDiameter = via?.Diameter, ViaHole = via?.Hole,
             Impedance = pairRule?.Impedance ?? First<PcbRuleConstraint.TrackWidth>(track)?.Impedance,
             DelayPerMillimetre = Profile(net, layer) is { } profile && _profiles.TryGetValue(profile, out var p2) && p2.ByLayer.TryGetValue(layer, out var made) ? made.Delay : null,

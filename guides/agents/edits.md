@@ -179,7 +179,7 @@ Moves a via. The tracks that end on it follow, and end on its centre.
 
 ### delete
 
-Takes up tracks, arcs and vias. Never copper that belongs to a part or a zone.
+Takes up tracks, arcs and vias. Never copper that belongs to a part or a zone. Where there is nothing to take up a note says so, and the list goes on.
 
 | Field | Default | What it is |
 |-------|---------|------------|
@@ -503,6 +503,7 @@ Changes the limit of the design rule with this `name`. Its scope and priority st
 | Field | For a rule about |
 |-------|------------------|
 | `clearance` | Clearance, distance to the board's edge, hole to hole, component clearance |
+| `holeToCopper` | Clearance: how far copper of other nets stays from the edge of any drilled hole, of vias too. 0 takes it out. See [Copper beside holes](rules-and-currents.md#copper-beside-holes) |
 | `width` | Track width. One number, or `[least, usual, most]` |
 | `diameter`, `hole` | Via size. One number, or `[least, usual, most]`. The least is what [ball grids](routing.md#vias-in-ball-grids) may get |
 | `gap`, `uncoupled` | A differential pair's gap (as a width), and how far its two nets may run apart |
@@ -512,6 +513,7 @@ Changes the limit of the design rule with this `name`. Its scope and priority st
 ```json
 [
   { "do": "rule", "name": "Width", "width": [0.12, 0.2, 5] },
+  { "do": "rule", "name": "Clearance", "holeToCopper": 0.2 },
   { "do": "rule", "name": "Pairs", "gap": 0.15, "uncoupled": 4 },
   { "do": "rule", "name": "Vias", "diameter": [0.4, 0.6, 1.2], "hole": [0.2, 0.3, 0.6] }
 ]
@@ -526,6 +528,7 @@ Adds a design rule.
 | `name` | | Its name, which no other rule has |
 | `nets` or `class` | everything | What it is for: nets, or a net class of the board |
 | `clearance`, `width`, `tolerance`, `delay`, `length`, or `diameter` with `hole` | | The limit, as in `rule`. Exactly one |
+| `holeToCopper` | what the board's general rule has | With `clearance`: the distance to drilled holes |
 | `priority` | 1 | 1 goes before all others of its kind |
 
 ```json

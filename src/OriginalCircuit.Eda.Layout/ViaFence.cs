@@ -72,6 +72,7 @@ public sealed partial class ViaStitcher
         // Not so near that the holes run together.
         pitch = Math.Max(pitch, diameter.ToRaw() + (_board.Rules.HoleToHole(ground) ?? 0));
 
+        var ring = (diameter - hole).ToRaw() / 2.0;
         var vias = new List<RoutedVia>();
         var gaps = new List<FenceGap>();
         var fenced = nets.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -81,7 +82,7 @@ public sealed partial class ViaStitcher
         // The areas of supplies, poured or to be poured, and how much of each a via takes.
         var supplies = options.CutSupplies ? [] : _board.Shapes.Where(s => s is { Kind: PcbScopeTest.Zone, Net: not null }).SelectMany(s => s.Areas.Select(a => (s.Layer, Net: s.Net!, Area: a))).Concat(_zones)
             .Where(z => _board.Rules.RoleOf(z.Net) == NetRole.Power && !Same(z.Net, ground)).Select(z => (z.Layer, z.Net, z.Area, Hole: diameter.ToRaw() / 2.0 + _board.Rules.Clearance(
-                new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = z.Layer, Net = ground }, new CopperShape { Source = z.Area, Kind = PcbScopeTest.Zone, Layer = z.Layer, Net = z.Net }))).ToList();
+                new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = z.Layer, Net = ground, Ring = ring }, new CopperShape { Source = z.Area, Kind = PcbScopeTest.Zone, Layer = z.Layer, Net = z.Net }))).ToList();
         foreach (var net in fenced.Order(StringComparer.OrdinalIgnoreCase))
         {
             List<(Pt A, Pt B, double Radius, int Layer, CopperShape Shape)> PiecesOf(string name) =>
@@ -92,7 +93,7 @@ public sealed partial class ViaStitcher
                 foreach (var line in Lines(layer.Select(p => (p.A, p.B)).ToList()))
                 {
                     var half = layer.Max(p => p.Radius);
-                    var via = new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = layer.Key, Net = ground, Lines = [(default, default)], Radius = diameter.ToRaw() / 2.0 };
+                    var via = new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = layer.Key, Net = ground, Lines = [(default, default)], Radius = diameter.ToRaw() / 2.0, Ring = ring };
                     var gap = Math.Max(options.Gap?.ToRaw() ?? 2 * half, _board.Rules.Clearance(layer.First().Shape, via));
                     var off = half + gap + diameter.ToRaw() / 2.0;
                     var beside = other.Where(p => p.Layer == layer.Key).Select(p => (p.A, p.B)).ToList();

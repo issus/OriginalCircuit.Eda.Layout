@@ -332,9 +332,11 @@ public sealed class BoardReport
     {
         static string R(PcbValueRange v) => $"{v.Min.ToMm().ToString("0.###", Plain)}/{v.Preferred.ToMm().ToString("0.###", Plain)}/{v.Max.ToMm().ToString("0.###", Plain)}";
         static string M(Coord c) => c.ToMm().ToString("0.###", Plain);
+        static bool IsOfHoles(PcbRuleConstraint.KindClearance k) => k.First == PcbScopeTest.Hole || k.Second == PcbScopeTest.Hole;
         var what = r.Constraint switch
         {
-            PcbRuleConstraint.Clearance c => $"clearance {M(c.Gap)}" + string.Concat(c.ByKind.Select(k => $" {k.First}-{k.Second} {M(k.Gap)}")),
+            PcbRuleConstraint.Clearance c => $"clearance {M(c.Gap)}" + string.Concat(c.ByKind.Where(k => !IsOfHoles(k)).Select(k => $" {k.First}-{k.Second} {M(k.Gap)}"))
+                + (c.ByKind.Where(IsOfHoles).ToList() is { Count: > 0 } holes ? holes.Select(k => k.Gap).Distinct().Count() == 1 ? $" from holes {M(holes[0].Gap)}" : string.Concat(holes.Select(k => $" {k.First}-{k.Second} {M(k.Gap)}")) : ""),
             PcbRuleConstraint.TrackWidth w => $"width {R(w.Width)}" + string.Concat(w.ByLayer.OrderBy(l => l.Key).Select(l => $" {l.Key}:{R(l.Value)}")),
             PcbRuleConstraint.PairGap g => $"pair gap {R(g.Gap)}" + string.Concat(g.ByLayer.OrderBy(l => l.Key).Select(l => $" {l.Key}:{R(l.Value)}")) + (g.MaxUncoupledLength is { } u ? $" uncoupled {M(u)}" : ""),
             PcbRuleConstraint.ViaSize v => $"via {R(v.Diameter)} hole {R(v.Hole)}",

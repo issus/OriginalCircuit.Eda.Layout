@@ -48,6 +48,24 @@ Then have it put into the schematic, or the next one to work on the board will n
 - The gate drive and bootstrap nets of a half bridge ride on the switching node: they are taken to be up to 15 V above it.
 - A supply whose voltage nothing tells is listed under "To settle".
 
+## Copper beside holes
+
+A drill may wander, so makers ask for more room between a hole and copper of another net than between two tracks: often 0.2 mm or more. Few boards have a rule
+for it, and without one **no check tells**: a mounting hole without copper keeps only the plain clearance, perhaps 0.1 mm. Give it to every clearance rule the board has,
+then pour the zones again and check:
+
+```json
+[
+  { "do": "rule", "name": "Clearance", "holeToCopper": 0.2 },
+  { "do": "pour", "all": true }
+]
+```
+
+- It is measured from the edge of the drilled hole, not from the copper round it. It goes for holes without copper, for plated ones and for vias.
+- `route`, `bus`, `fanOut`, `stitch`, `fence`, `pour` and `check` all keep to it. Within one part it is the footprint's business.
+- In Altium it is the Hole row of the clearance rule's matrix, so Altium's own check looks for it too.
+- A rule has one distance for all of its holes. If the maker gives several, take the largest that the board has room for.
+
 ## Interfaces
 
 Known are DDR3, DDR4, LPDDR4, HyperBus, QSPI, RGMII, SGMII, Ethernet, USB2, USB3, HDMI, DisplayPort, PCIe, SATA, MIPI, JESD204, LVDS, ULPI, SD, parallel Video, Clock and RF. MII and

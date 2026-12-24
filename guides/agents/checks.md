@@ -25,7 +25,7 @@ An error is made right by changing copper or places. Change the rule only if the
 |------|---------------|------------|
 | `Short` | Copper of two nets touches | Look at once: `show --at`. Take up the one that is wrong and route it again, or `repair` |
 | `Unrouted` | A net is in pieces. The message names what is apart | `route` with `nets`. If zones join it, `pour` first. If it fails: [When a net fails](routing.md#when-a-net-fails) |
-| `Clearance` | Copper of two nets is nearer than their rule allows | `repair` with these nets; or `moveVia`, `delete` and `route`. Between two pads of one part: its footprint or the rule is wrong for the part |
+| `Clearance` | Copper of two nets is nearer than their rule allows, or copper is too near a drilled hole ("the hole of …") | `repair` with these nets; or `moveVia`, `delete` and `route`. A zone: `pour`. Between two pads of one part: its footprint or the rule is wrong for the part |
 | `Width` | A track is narrower or wider than its rule allows | Route the net again with `replace`. If its rule is for an impedance, the width depends on the layer |
 | `RoutingLayer` | A track is on a layer its net may not be routed on | Route it again with `replace` |
 | `ViaSize` | A via's copper or hole is outside its rule | Route again, or place the via with `diameter` and `hole` |

@@ -229,7 +229,7 @@ internal sealed partial class LanePlanner
     private static CopperShape ShapeOf(RoutedTrack t) =>
         new CopperShape { Source = t, Kind = PcbScopeTest.Track, Layer = t.Layer, Net = t.NetName, Lines = [(Pt.Of(t.Start), Pt.Of(t.End))], Radius = t.Width.ToRaw() / 2.0 }.Measure();
     private IEnumerable<CopperShape> ShapesOf(RoutedVia v) => _board.Copper.Select(l =>
-        new CopperShape { Source = v, Kind = PcbScopeTest.Via, Layer = l.Id, Net = v.NetName, Lines = [(Pt.Of(v.Location), Pt.Of(v.Location))], Radius = v.Diameter.ToRaw() / 2.0 }.Measure());
+        new CopperShape { Source = v, Kind = PcbScopeTest.Via, Layer = l.Id, Net = v.NetName, Lines = [(Pt.Of(v.Location), Pt.Of(v.Location))], Radius = v.Diameter.ToRaw() / 2.0, Ring = (v.Diameter - v.HoleSize).ToRaw() / 2.0 }.Measure());
 
     // The copper of one plan as it grows.
     private sealed class Laid(LanePlanner planner)
