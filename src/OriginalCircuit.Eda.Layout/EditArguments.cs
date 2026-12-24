@@ -19,6 +19,7 @@ internal sealed class EditArguments(JsonElement json, IPcbDocument board)
     private JsonElement Get(string name) => Has(name) ? json.GetProperty(name) : throw new EditException($"it needs \"{name}\"");
 
     public EditArguments Inner(string name) => Get(name) is { ValueKind: JsonValueKind.Object } v ? new EditArguments(v, board) : throw new EditException($"\"{name}\" is to be an object");
+    public string Raw(string name) => Get(name).GetRawText();
     public IEnumerable<string> FieldNames => json.EnumerateObject().Select(p => p.Name);
 
     public string Text(string name) => Get(name) is { ValueKind: JsonValueKind.String } v ? v.GetString()! : throw new EditException($"\"{name}\" is to be a text");

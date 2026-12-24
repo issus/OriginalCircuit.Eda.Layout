@@ -45,6 +45,7 @@ internal sealed partial class RulePlanner
     public void Run()
     {
         if (_options.Voltages) PlanVoltages();
+        if (_options.Interfaces) PlanInterfaces();
     }
 
     private static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);

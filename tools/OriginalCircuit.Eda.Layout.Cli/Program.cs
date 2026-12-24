@@ -30,6 +30,9 @@ const string Usage = """
       --each <n>        How many of anything to list (12)
       --currents <l>    Currents to check the copper for, in amperes: 5V=3,12V=1.5
       --volts <l>       (rules) Voltages the schematics do not give: VBATT=50
+      --parts <l>       (rules) What is at parts whose pins do not tell it: J5=USB3,IC2=none
+      --library <f>     (rules) Interfaces to know besides those there are, a JSON file
+      --narrowest <mm>  (rules) The least track to work out for an impedance (0.1)
       --anyway          (apply) Save although something is worse
       --force           (apply, draw) Write over a file that is there
       --layers <l>      (draw) Only these, such as top,L3; a folder gets a picture of each, a .png all of them in one
@@ -186,16 +189,28 @@ static async Task<int> Intent(Arguments a)
 
 static async Task<int> Rules(Arguments a)
 {
-    a.Allow(1, "json", "each", "project", "volts", "replace");
+    a.Allow(1, "json", "each", "project", "volts", "parts", "library", "narrowest", "replace");
     var intent = await BoardFile.Intent(a.Value("project") ?? throw new UsageException("rules needs --project, with the schematics to make them of"));
     var board = (await BoardFile.Open(a.Files[0])).Board;
     RulePlan plan;
-    try { plan = RulePlan.Make(board, intent, new RulePlanOptions { Volts = a.Amounts("volts"), Replace = a.Has("replace") }); }
-    catch (ArgumentException e) { throw new UsageException(e.Message.TrimEnd('.')); }
+    try
+    {
+        plan = RulePlan.Make(board, intent, new RulePlanOptions
+        {
+            Volts = a.Amounts("volts"), PartInterfaces = a.Names("parts"), Library = a.Value("library") is { } more ? InterfaceLibrary.Read(await File.ReadAllTextAsync(more), InterfaceLibrary.Default) : null,
+            Narrowest = a.Has("narrowest") ? Coord.FromMm(a.Numbers("narrowest", 1)[0]) : null, Replace = a.Has("replace"),
+        });
+    }
+    catch (Exception e) when (e is ArgumentException or FormatException) { throw new UsageException(e.Message.TrimEnd('.')); }
     if (a.Json)
         return Say(Json.Of(new
         {
-            Classes = plan.Classes.Select(c => new { c.Kind, c.Name, c.Members }), Rules = plan.Rules.Select(r => new { r.Name, Limit = RulePlan.Describe(r), r.Comment }),
+            Interfaces = plan.Interfaces.Select(i => new
+            {
+                i.Name, Kind = i.Kind.Name, i.Kind.Title, Hosts = i.Hosts.Select(h => h.Designator), Devices = i.Devices.Select(d => d.Designator),
+                Signals = i.Signals.Select(s => new { Name = s.Signal + s.Key, s.IsNegative, Pins = s.Pins.Select(p => $"{p.Designator}-{p.PinDesignator}"), Nets = s.Nets.Select(n => n.Name) }),
+            }),
+            plan.Pairs, SignalPaths = plan.SignalPaths.Select(s => new { s.Name, s.Pads }), Classes = plan.Classes.Select(c => new { c.Kind, c.Name, c.Members }), Rules = plan.Rules.Select(r => new { r.Name, Limit = RulePlan.Describe(r), r.Comment }),
             Changed = plan.Changed.Select(r => new { r.Name, Limit = RulePlan.Describe(r), r.Comment }), Remarks = plan.Remarks.Select(r => new { r.Subject, r.Message, Question = r.IsQuestion }),
         }), 0);
     return Say(plan.ToText(a.Each) + (plan.IsDone ? "" : "Nothing was changed: the edit {\"do\": \"rules\"} gives them to the board."), 0);
@@ -275,6 +290,15 @@ namespace OriginalCircuit.Eda.Layout.Cli
         }
 
         public IReadOnlyDictionary<string, double> Currents() => Amounts("currents");
+
+        public IReadOnlyDictionary<string, string> Names(string name)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var one in (Value(name) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+                if (one.LastIndexOf('=') is > 0 and var i && i + 1 < one.Length) result[one[..i]] = one[(i + 1)..];
+                else throw new UsageException($"--{name} needs parts and interfaces, such as J5=USB3,IC2=none");
+            return result;
+        }
 
         public IReadOnlyDictionary<string, double> Amounts(string name)
         {

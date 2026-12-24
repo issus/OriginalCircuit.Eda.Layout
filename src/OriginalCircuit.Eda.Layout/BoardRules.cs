@@ -279,7 +279,7 @@ public sealed partial class BoardRules
 
     /// <summary>
     /// Whether a net carries something fast: one of a differential pair, one with an impedance to keep, one a rule asks a return path for,
-    /// or one that leads to such a net through a part in its path, such as a series resistor. That is the same signal, whatever rule its
+    /// one that is matched to others within some 50 ps, or one that leads to such a net through a part in its path, such as a series resistor. That is the same signal, whatever rule its
     /// own piece has.
     /// </summary>
     /// <param name="net">The net.</param>
@@ -291,6 +291,7 @@ public sealed partial class BoardRules
         // A return path asked for of every net tells none apart.
         var fast = _nets.Where(n => RoleOf(n) is NetRole.Pair or NetRole.Controlled || RoleOf(n) == NetRole.Signal && RuleFor<PcbRuleConstraint.ReturnPath>(new Subject(PcbScopeTest.Track, n, 0)) is { Scope: not PcbRuleScope.All })
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        fast.UnionWith(Matched(board).Where(n => RoleOf(n) == NetRole.Signal));
         if (fast.Count == 0) return fast;
         var pads = board.Pads.Where(p => p.NetName is not null).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var series = board.Components.Where(c => c.Pads.Count == 2).Select(c => (A: c.Pads[0].NetName, B: c.Pads[1].NetName)).Where(p => p.A is not null && p.B is not null && !string.Equals(p.A, p.B, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -304,6 +305,37 @@ public sealed partial class BoardRules
         return fast;
     }
 
+    // The nets that rules match closely to others: nobody does that to a slow signal.
+    private IEnumerable<string> Matched(IPcbDocument board)
+    {
+        var layer = board.Layers.FirstOrDefault(l => l.IsCopper)?.Id ?? 0;
+        var netOf = new Lazy<Dictionary<string, string>>(() => board.Components.SelectMany(c => c.Pads.Where(p => p.NetName is not null).Select(p => (Name: $"{c.Name}-{p.Designator}", Net: p.NetName!)))
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Net, StringComparer.OrdinalIgnoreCase));
+        foreach (var rule in InForce.Where(r => r.Constraint is PcbRuleConstraint.MatchedLength { BetweenNets: true } m && SinglesOut(r.Scope)
+            && (m.DelayTolerance is { } ps ? ps <= CloseMatch : m.Tolerance.ToMm() * 7 <= CloseMatch)))
+        {
+            var nets = IsAboutPaths(rule)
+                ? board.SignalPaths.Where(p => Covers(rule.Scope, Subject.OfPath(p.Name)) == true).SelectMany(p => p.Pads).Select(p => netOf.Value.GetValueOrDefault(p)).OfType<string>()
+                : _nets.Where(n => Covers(rule.Scope, new Subject(PcbScopeTest.Track, n, layer)) == true);
+            foreach (var net in nets) yield return net;
+        }
+    }
+
+    // Whether a scope is for some nets, and not for all there are or all of some layer or kind.
+    internal static bool SinglesOut(PcbRuleScope scope) => scope switch
+    {
+        PcbRuleScope.Test { Name: { } name } when EveryName().IsMatch(name) => false,
+        PcbRuleScope.Test { Name: not null, Kind: PcbScopeTest.Net or PcbScopeTest.NetClass or PcbScopeTest.DifferentialPair or PcbScopeTest.DifferentialPairClass or PcbScopeTest.SignalPath or PcbScopeTest.SignalPathClass } => true,
+        PcbRuleScope.And a => SinglesOut(a.Left) || SinglesOut(a.Right),
+        PcbRuleScope.Or o => SinglesOut(o.Left) || SinglesOut(o.Right),
+        _ => false,
+    };
+
+    // The classes a program keeps of all there is.
+    [GeneratedRegex("^All (?:Nets|Differential Pairs|xSignals|Signals)$|^<All ", RegexOptions.IgnoreCase)]
+    private static partial Regex EveryName();
+
+    private const double CloseMatch = 51;  // picoseconds
     private const int MostOnSignal = 6;     // a net with more pads than this is no piece of one signal's path
 
     // Supplies by their rules, their planes, their zones and names; the others by their tracks' rules.

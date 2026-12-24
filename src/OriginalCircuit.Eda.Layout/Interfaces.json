@@ -1,0 +1,381 @@
+{
+  "about": [
+    "The interfaces rules are made for. A signal is told by the names of the pins it is at, written as regular expressions over names in",
+    "capitals, with # behind one that is low when active, and with these shorthands: {p} for what tells the halves of a pair apart (+ - P N",
+    "T C B M #), {n} for a mark of being low when active, {i} for a number. Groups named l and c tell lanes and channels apart, k kinds",
+    "of pairs. 'nets' holds the same for names of nets, for pins whose own names tell nothing.",
+    "Every limit has where it is from. Those in 'hosts' go before the others when a part of that number is at either end.",
+    "A list of one's own is written the same. An entry with a name from here and nothing but limits and hosts changes what that",
+    "interface asks, and goes before the hosts here; one with signals takes its place; 'like' takes over what another has."
+  ],
+  "interfaces": [
+    {
+      "name": "DDR4",
+      "title": "DDR4 memory",
+      "signals": {
+        "DQ": "DQ(?<l>[LU])?{i}",
+        "DM": "N?DM(?<l>[LU]|\\d)?{n}|(?<l>[LU])DM{n}|N?DBI(?<l>[LU]|\\d)?{n}|(?<l>[LU])DBI{n}",
+        "DQS": "(?<l>[LU])DQS{p}|DQS(?<l>[LU]|\\d)?{p}",
+        "CK": "CK{p}",
+        "ACT": "ACT{n}", "BG": "BG{i}", "BA": "BA{i}", "A": "A{i}", "RAS": "RAS{n}", "CAS": "CAS{n}", "WE": "WE{n}",
+        "CS": "CS\\d?{n}", "CKE": "CKE\\d?", "ODT": "ODT\\d?", "PAR": "PAR"
+      },
+      "pairs": ["DQS", "CK"],
+      "needs": ["DQ*8", "DQS", "CK", "A*10", "BG", "ACT"],
+      "limits": {
+        "single": { "ohms": 40, "from": "TI SPRAD06C, for AM62x" },
+        "pair": { "ohms": 80, "from": "TI SPRAD06C", "within": "5 mil", "withinFrom": "general practice" },
+        "groups": [
+          { "name": "Lane", "byLane": true, "of": ["DQ", "DM", "DQS"], "within": "2 ps", "from": "TI SPRAD06C, for AM62x" },
+          { "name": "Control", "of": ["CK", "ACT", "BG", "BA", "A", "RAS", "CAS", "WE", "CS", "CKE", "ODT", "PAR"], "within": "4 ps", "chain": true, "from": "TI SPRAD06C, for AM62x" }
+        ],
+        "notes": ["The guide of the controller goes before these figures, and tells whether its package's own delays are to be counted"]
+      },
+      "hosts": [
+        { "parts": "^X?AM6[2-9]", "limits": { "pair": { "within": "0.4 ps", "withinFrom": "TI SPRAD06C" }, "groups": [{ "name": "Lane", "from": "TI SPRAD06C" }, { "name": "Control", "from": "TI SPRAD06C" }], "notes": [] } }
+      ]
+    },
+    {
+      "name": "DDR3",
+      "title": "DDR3 or DDR3L memory",
+      "signals": {
+        "DQ": "DQ(?<l>[LU])?{i}",
+        "DM": "DM(?<l>[LU]|\\d)?|(?<l>[LU])DM",
+        "DQS": "(?<l>[LU])DQS{p}|DQS(?<l>[LU]|\\d)?{p}",
+        "CK": "CK{p}",
+        "ACT": "ACT{n}", "BA": "BA{i}", "A": "A{i}", "RAS": "RAS{n}", "CAS": "CAS{n}", "WE": "WE{n}",
+        "CS": "CS\\d?{n}", "CKE": "CKE\\d?", "ODT": "ODT\\d?"
+      },
+      "pairs": ["DQS", "CK"],
+      "needs": ["DQ*8", "DQS", "CK", "A*10", "BA", "RAS"],
+      "without": ["ACT"],
+      "limits": {
+        "single": { "ohms": 50, "from": "TI SPRABI1, for KeyStone" },
+        "pair": { "ohms": 100, "from": "TI SPRABI1", "within": "5 mil", "withinFrom": "general practice" },
+        "groups": [
+          { "name": "Lane", "byLane": true, "of": ["DQ", "DM", "DQS"], "within": "10 ps", "from": "AMD UG933, for Zynq-7000" },
+          { "name": "Control", "of": ["CK", "BA", "A", "RAS", "CAS", "WE", "CS", "CKE", "ODT"], "within": "10 ps", "chain": true, "from": "AMD UG933, for Zynq-7000" }
+        ],
+        "notes": ["The guide of the controller goes before these figures, and tells whether its package's own delays are to be counted"]
+      },
+      "hosts": [
+        {
+          "parts": "^X[CAQ]7Z",
+          "limits": {
+            "single": { "ohms": 40, "from": "AMD UG933" },
+            "pair": { "ohms": 80, "from": "AMD UG933" },
+            "groups": [{ "name": "Lane", "from": "AMD UG933" }, { "name": "Control", "from": "AMD UG933" }],
+            "longest": { "length": "5 in", "from": "AMD UG933" },
+            "notes": ["AMD UG933 counts the delays within the package too, and wants the clock no shorter than any strobe"]
+          }
+        },
+        {
+          "parts": "^(TMS320C66|66AK2|TCI66)",
+          "limits": {
+            "pair": { "within": "1 mil", "withinFrom": "TI SPRABI1" },
+            "groups": [{ "name": "Lane", "within": "10 mil", "from": "TI SPRABI1" }, { "name": "Control", "within": "20 mil", "from": "TI SPRABI1" }],
+            "notes": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "LPDDR4",
+      "title": "LPDDR4 memory",
+      "signals": {
+        "DQ": "DQ{i}_?(?<c>[A-D])",
+        "DM": "DMI?(?<l>\\d)_?(?<c>[A-D])",
+        "DQS": "DQS(?<l>\\d)_?(?<p>[TC])_?(?<c>[A-D])",
+        "CK": "CK_?(?<p>[TC])_?(?<c>[A-D])",
+        "CA": "CA{i}_?(?<c>[A-D])", "CS": "CS\\d?_?(?<c>[A-D])", "CKE": "CKE\\d?_?(?<c>[A-D])"
+      },
+      "pairs": ["DQS", "CK"],
+      "needs": ["DQ*8", "DQS", "CK", "CA*6"],
+      "limits": {
+        "single": { "ohms": 40, "from": "TI SPRAD06C, for AM62x" },
+        "pair": { "ohms": 80, "from": "TI SPRAD06C", "within": "5 mil", "withinFrom": "general practice" },
+        "groups": [
+          { "name": "Lane", "byLane": true, "of": ["DQ", "DM", "DQS"], "within": "10 ps", "from": "a cautious figure: no guide for this controller is known here" },
+          { "name": "Control", "byChannel": true, "of": ["CK", "CA", "CS", "CKE"], "within": "20 ps", "from": "a cautious figure: no guide for this controller is known here" }
+        ]
+      },
+      "hosts": [
+        {
+          "parts": "^X?AM6[2-9]",
+          "limits": {
+            "pair": { "within": "0.75 ps", "withinFrom": "TI SPRAD06C" },
+            "groups": [{ "name": "Lane", "within": "150 ps", "from": "TI SPRAD06C" }, { "name": "Control", "within": "312.5 ps", "from": "TI SPRAD06C" }]
+          }
+        }
+      ]
+    },
+    {
+      "name": "HyperBus",
+      "title": "HyperBus memory",
+      "signals": { "DQ": "(?:DQ|D|IO){i}", "RWDS": "RWDS", "CK": "CK{p}", "CS": "CS\\d?{n}" },
+      "pairs": ["CK"],
+      "needs": ["DQ*8", "RWDS", "CK"],
+      "limits": {
+        "single": { "ohms": 50, "from": "general practice" },
+        "pair": { "ohms": 100, "from": "general practice", "within": "5 mil" },
+        "groups": [{ "name": "Bus", "of": ["DQ", "RWDS", "CK"], "within": "25 mil", "from": "Cypress AN211622 as others quote it" }]
+      }
+    },
+    {
+      "name": "HyperBus",
+      "like": "HyperBus",
+      "parts": "HYPER ?(?:BUS|RAM|FLASH)",
+      "signals": { "DQ": "(?:DQ|D|IO){i}", "RWDS": "RWDS|DQS|DS", "CK": "CK{p}", "CS": "CS\\d?{n}" }
+    },
+    {
+      "name": "QSPI",
+      "title": "serial memory on four or eight lines",
+      "parts": "FLASH|PSRAM|SERIAL.*RAM|W25|S2[58]|MX[26]5|MT25|IS25|IS66|GD25|N25Q|SST26|\\bAPS\\d",
+      "signals": { "IO": "(?:IO|SIO|DQ|D){i}", "CK": "S?CLK|S?CK|C", "CS": "CS\\d?{n}|CE\\d?{n}|S{n}", "DS": "DQS|DS" },
+      "needs": ["IO*4", "CK", "CS"],
+      "limits": { "groups": [{ "name": "Bus", "of": ["IO", "CK", "CS", "DS"], "within": "50 ps", "from": "AMD UG933, for Zynq-7000" }] }
+    },
+    {
+      "name": "RGMII",
+      "title": "RGMII to an Ethernet PHY",
+      "signals": {
+        "RG": "(?:[A-Z]+\\d?_)?(?:TX_?CTR?L|GTX_?CLK|TX_?EN_?CTL)",
+        "TXD": "(?:[A-Z]+\\d?_)?TX_?D{i}", "TXCTL": "(?:[A-Z]+\\d?_)?TX_?(?:CTR?L|EN(?:_?CTL)?)", "TXC": "(?:[A-Z]+\\d?_)?(?:GTX_?CLK|TX_?C(?:LK)?)",
+        "RXD": "(?:[A-Z]+\\d?_)?RX_?D{i}", "RXCTL": "(?:[A-Z]+\\d?_)?RX_?(?:CTR?L|DV(?:_?CTL)?)", "RXC": "(?:[A-Z]+\\d?_)?RX_?C(?:LK)?"
+      },
+      "marks": ["RG"],
+      "needs": ["TXD*4", "TXC", "RXD*4", "RXC", "RG"],
+      "limits": {
+        "single": { "ohms": 50, "from": "TI SNLA387" },
+        "groups": [
+          { "name": "TX", "of": ["TXD", "TXCTL", "TXC"], "within": "50 ps", "from": "AMD UG933, for Zynq-7000 with delays in the chips" },
+          { "name": "RX", "of": ["RXD", "RXCTL", "RXC"], "within": "50 ps", "from": "AMD UG933, for Zynq-7000 with delays in the chips" }
+        ],
+        "longest": { "length": "6000 mil", "from": "TI SNLA387" },
+        "notes": ["One of the two chips on each side has to delay the clock by 1.5 to 2 ns: see that its registers or straps are set so"]
+      },
+      "hosts": [
+        { "parts": "^DP838", "limits": { "groups": [{ "name": "TX", "within": "20 mil", "from": "TI SNLA387" }, { "name": "RX", "within": "20 mil", "from": "TI SNLA387" }] } }
+      ]
+    },
+    {
+      "name": "MII",
+      "title": "MII or RMII to an Ethernet PHY: slow enough to need no rules",
+      "signals": {
+        "RG": "(?:[A-Z]+\\d?_)?(?:TX_?CTR?L|GTX_?CLK|TX_?EN_?CTL)",
+        "TXD": "(?:[A-Z]+\\d?_)?TX_?D{i}", "TXEN": "(?:[A-Z]+\\d?_)?TX_?EN", "RXD": "(?:[A-Z]+\\d?_)?RX_?D{i}",
+        "DV": "(?:[A-Z]+\\d?_)?(?:CRS_?DV|RX_?DV)", "CK": "(?:[A-Z]+\\d?_)?(?:REF_?CLK|TX_?CLK|RX_?CLK|XI|CLKIN)"
+      },
+      "marks": ["RG"],
+      "needs": ["TXD*2", "TXEN", "RXD*2"],
+      "without": ["RG"],
+      "limits": {}
+    },
+    {
+      "name": "SGMII",
+      "title": "SGMII",
+      "parts": "ETHERNET|\\bPHY|SGMII|\\bSFP|DP838|KSZ|RTL8|88E1|VSC8",
+      "signals": { "D": "(?<k>SGMII_?(?:TX|SO|CO|OUT|RX|SI|IN)|S_?OUT|S_?IN|SO|SI){p}" },
+      "pairs": ["D"],
+      "needs": ["D*2"],
+      "limits": { "pair": { "ohms": 100, "from": "general practice", "within": "5 mil", "withinFrom": "TI SPRAAR7J" } }
+    },
+    {
+      "name": "Ethernet",
+      "title": "Ethernet from the PHY to its magnetics or connector",
+      "parts": "ETHERNET|\\bPHY|RJ-?45|MAG-?JACK|MAGNETIC|\\bLAN|W5[15]00|W6[13]00|DP838|KSZ|RTL8|88E1|AR80|YT85|VSC8|ADIN1",
+      "signals": { "D": "(?<k>TXRX|TRX|MDI|TRD|TRP|TD|RD|TX|RX|BI_?D|TPTX|TPRX|TPFO|TPFI)_?(?<p>[PNM+\\-])?_?\\[?(?<i>[0-4A-D])?\\]?_?(?<p>[PNM+\\-])?" },
+      "pairs": ["D"],
+      "needs": ["D*2"],
+      "limits": {
+        "pair": { "ohms": 100, "from": "TI SNLA387", "within": "20 mil" },
+        "longest": { "length": "2000 mil", "from": "TI SNLA387" }
+      }
+    },
+    {
+      "name": "USB2",
+      "title": "USB up to 480 Mbit/s",
+      "each": true,
+      "signals": { "D": "(?:(?:USB|OTG|HS|FS)\\w*?_)?(?:USB\\d?)?U?D(?:ATA)?_?(?<p>[PMN+\\-])" },
+      "nets": { "D": "(?:\\w*_)?USB\\w*?_?D(?:ATA)?(?:_\\w+?)??_?(?<p>[PMN+\\-])" },
+      "pairs": ["D"],
+      "needs": ["D"],
+      "limits": {
+        "pair": { "ohms": 90, "from": "TI SPRAAR7J", "within": "50 mil" },
+        "longest": { "length": "12000 mil", "from": "TI SPRAAR7J" }
+      }
+    },
+    {
+      "name": "USB2",
+      "like": "USB2",
+      "parts": "USB|\\bHUB|TYPE.?C",
+      "signals": { "D": "(?:USB\\d?_?)?(?:HS|FS)?U?D(?:ATA)?_?(?<i>\\d)?_?(?<p>[PMN+\\-])_?(?<i>\\d)?" }
+    },
+    {
+      "name": "USB3",
+      "title": "USB SuperSpeed",
+      "signals": { "D": "(?:[A-Z0-9]+_)?SS_?(?<k>TX|RX)_?D?(?<i>\\d)?{p}_?(?<i>\\d)?" },
+      "pairs": ["D"],
+      "needs": ["D*2"],
+      "limits": { "pair": { "ohms": 90, "from": "TI SPRAAR7J", "within": "5 mil" } }
+    },
+    {
+      "name": "USB3",
+      "like": "USB3",
+      "parts": "TYPE.?C|USB.?C\\b|USB ?4",
+      "signals": { "D": "(?<k>TX|RX)(?<i>[12]){p}" }
+    },
+    {
+      "name": "HDMI",
+      "title": "HDMI or DVI",
+      "parts": "HDMI|\\bDVI|TMDS",
+      "signals": { "D": "(?:HDMI\\w*?_)?(?:TMDS_?)?(?:DATA|D|TXD?)_?(?<i>[0-2]){p}", "CK": "(?:HDMI\\w*?_)?(?:TMDS_?)?(?:TX_?)?(?:CLOCK|CLK|CK|C){p}" },
+      "pairs": ["D", "CK"],
+      "needs": ["D*3", "CK"],
+      "limits": {
+        "pair": { "ohms": 100, "from": "TI SPRAAR7J", "within": "5 mil" },
+        "groups": [{ "name": "Lanes", "of": ["D", "CK"], "within": "100 ps", "from": "TI SLLA414 allows a fifth of a character, 333 ps at 6 Gbit/s; this is well within it" }],
+        "longest": { "length": "4000 mil", "from": "TI SPRAAR7J" }
+      }
+    },
+    {
+      "name": "HDMI",
+      "like": "HDMI",
+      "signals": { "D": "TMDS_?(?:DATA|D|TX)?_?(?<i>[0-2]){p}", "CK": "TMDS_?(?:CLOCK|CLK|CK|C){p}" }
+    },
+    {
+      "name": "DisplayPort",
+      "title": "DisplayPort",
+      "signals": { "ML": "(?:E?DP\\d?_)?(?:ML|LANE|L)_?(?<i>[0-3]){p}", "AUX": "(?:E?DP\\d?_)?AUX(?:_?CH)?{p}" },
+      "pairs": ["ML", "AUX"],
+      "needs": ["ML", "AUX"],
+      "limits": { "pair": { "ohms": 100, "from": "TI SLLA414", "within": "5 mil" } }
+    },
+    {
+      "name": "PCIe",
+      "title": "PCI Express",
+      "parts": "\\bPCI|NVME|NGFF|\\bM\\.2",
+      "signals": {
+        "D": "(?:PCI\\w*?_)?(?<k>PET|PER|HSO|HSI|TX|RX)_?(?<p>[PN+\\-])?_?(?<i>\\d+)?_?(?<p>[PN+\\-])?",
+        "CK": "(?:PCI\\w*?_)?(?:REF_?CLK|PE_?CLK)_?(?<p>[PNM+\\-])"
+      },
+      "pairs": ["D", "CK"],
+      "needs": ["D*2"],
+      "limits": {
+        "pair": { "ohms": 85, "from": "TI's notes for generations 3 and 4", "within": "5 mil" },
+        "notes": ["For generations 1 and 2 many guides ask 100 ohm; name an impedance profile after the interface to have that"]
+      }
+    },
+    {
+      "name": "SATA",
+      "title": "SATA",
+      "parts": "SATA",
+      "signals": { "D": "(?:SATA\\w*?_)?(?<k>A|B|TXD?|RXD?)_?(?<p>[PN+\\-])" },
+      "pairs": ["D"],
+      "needs": ["D*2"],
+      "limits": { "pair": { "ohms": 100, "from": "TI SPRAAR7J", "within": "5 mil" } }
+    },
+    {
+      "name": "MIPI",
+      "title": "MIPI D-PHY, to a camera or a display",
+      "parts": "MIPI|\\bCSI|\\bDSI|D-?PHY|IMAGE SENSOR|CAMERA|\\bIMX\\d{3}\\b",
+      "signals": {
+        "D": "(?:(?:MIPI|M?CSI\\d?|M?DSI\\d?|CAM\\d?)\\w*?_)?(?:M?D(?:ATA)?|L(?:ANE)?)_?(?<p>[PN+\\-])?_?(?<i>\\d)_?(?<p>[PN+\\-])?",
+        "CK": "(?:(?:MIPI|M?CSI\\d?|M?DSI\\d?|CAM\\d?)\\w*?_)?M?C(?:LK|K|KL|LOCK)?_?(?<p>[PN+\\-])"
+      },
+      "nets": {
+        "D": "(?:\\w*_)?(?:MIPI|M?CSI|M?DSI|CAM)\\w*?_(?:D(?:ATA)?|L(?:ANE)?)_?(?<p>[PN+\\-])?_?(?<i>\\d)_?(?<p>[PN+\\-])?",
+        "CK": "(?:\\w*_)?(?:MIPI|M?CSI|M?DSI|CAM)\\w*?_C(?:LK|K|LOCK)?_?(?<p>[PN+\\-])"
+      },
+      "pairs": ["D", "CK"],
+      "needs": ["D", "CK"],
+      "limits": {
+        "pair": { "ohms": 100, "from": "TI SPRAAR7J", "within": "5 mil" },
+        "groups": [{ "name": "Lanes", "of": ["D", "CK"], "within": "40 ps", "from": "TI SPRAAR7J: a tenth of a bit at 2.5 Gbit/s" }],
+        "longest": { "length": "10 in", "from": "TI SPRAAR7J" }
+      }
+    },
+    {
+      "name": "MIPI",
+      "like": "MIPI",
+      "signals": {
+        "D": "(?:MIPI|M?CSI\\d?|M?DSI\\d?)\\w*?_(?:D(?:ATA)?|L(?:ANE)?)_?(?<p>[PN+\\-])?_?(?<i>\\d)_?(?<p>[PN+\\-])?",
+        "CK": "(?:MIPI|M?CSI\\d?|M?DSI\\d?)\\w*?_C(?:LK|K|LOCK)?_?(?<p>[PN+\\-])"
+      }
+    },
+    {
+      "name": "JESD204",
+      "title": "JESD204 to a converter",
+      "signals": { "D": "(?<k>SERD(?:OUT|IN)[A-D]{0,2}){i}?{p}", "CK": "(?<k>SYSREF|DEVCLK|DCLK){p}" },
+      "pairs": ["D", "CK"],
+      "needs": ["D"],
+      "limits": { "pair": { "ohms": 100, "from": "general practice for lanes of several gigabits", "within": "5 mil" } }
+    },
+    {
+      "name": "LVDS",
+      "title": "LVDS bus of a converter, with its clock",
+      "parts": "\\bADC|\\bDAC|CONVERTER|DIGITI[SZ]ER",
+      "signals": { "D": "D(?:OUT|IN)?(?<k>[A-D])?(?<i>\\d+)(?<l>[A-D])?(?:_?D\\d+)?{p}", "CK": "(?<k>DC[OI][AB]?|FCO|FRAME|CLKOUT)_?(?<p>[PN+\\-])", "OR": "(?<k>OR[AB]?)_?(?<p>[PN+\\-])" },
+      "pairs": ["D", "CK", "OR"],
+      "needs": ["D*2", "CK"],
+      "limits": {
+        "pair": { "ohms": 100, "from": "general practice for LVDS", "within": "5 mil" },
+        "groups": [{ "name": "Bus", "of": ["D", "CK", "OR"], "within": "50 ps", "from": "general practice: a twentieth of a bit at 1 Gbit/s" }]
+      }
+    },
+    {
+      "name": "Clock",
+      "title": "differential clock",
+      "each": true,
+      "parts": "CLOCK|\\bADC|\\bDAC|CONVERTER|SYNTHESI[SZ]ER|JITTER|\\bPLL|OSCILLATOR|FANOUT",
+      "signals": { "CK": "(?:(?<k>OUT|CLK_?OUT|CLK_?IN|CLK|CK|REF_?CLK|REF_?IN|IN)(?<i>\\d+[A-Z]?)?|(?<k>Q)(?<i>\\d+)|(?<k>ADC|DAC|SAMPLE)_?CLK){p}" },
+      "pairs": ["CK"],
+      "needs": ["CK"],
+      "limits": { "pair": { "ohms": 100, "from": "general practice for differential clocks", "within": "5 mil" } }
+    },
+    {
+      "name": "ULPI",
+      "title": "ULPI to a USB PHY",
+      "signals": { "D": "(?:ULPI\\d?_)?D(?:ATA)?{i}", "DIR": "(?:ULPI\\d?_)?DIR", "NXT": "(?:ULPI\\d?_)?NXT", "STP": "(?:ULPI\\d?_)?STP", "CK": "(?:ULPI\\d?_)?(?:CLK_?OUT|CLK|CLOCK)" },
+      "needs": ["D*8", "DIR", "NXT", "STP"],
+      "limits": { "groups": [{ "name": "Bus", "of": ["D", "DIR", "NXT", "STP", "CK"], "within": "100 ps", "from": "AMD UG933, for Zynq-7000" }] }
+    },
+    {
+      "name": "SD",
+      "title": "SD card, SDIO or eMMC",
+      "signals": { "DAT": "(?:(?:SD|MMC|EMMC)\\w*?_)?(?:DATA?|D){i}", "CMD": "(?:(?:SD|MMC|EMMC)\\w*?_)?CMD", "CK": "(?:(?:SD|MMC|EMMC)\\w*?_)?(?:CLK|CK)", "DS": "DS|RCLK" },
+      "needs": ["DAT*4", "CMD", "CK"],
+      "limits": { "groups": [{ "name": "Bus", "of": ["DAT", "CMD", "CK", "DS"], "within": "100 ps", "from": "AMD UG933, for Zynq-7000, allows 200 ps" }] },
+      "hosts": [
+        { "parts": "^X[CAQ]7Z", "limits": { "notes": ["AMD UG933 wants data and command 50 to 200 ps behind the clock, its own package counted, and a series resistor of 40 to 60 ohm at the clock's source"] } }
+      ]
+    },
+    {
+      "name": "Video",
+      "title": "parallel video",
+      "signals": { "D": "(?:(?<k>[RGB])|D(?:ATA)?|P|DB|LCD_?D){i}", "SYNC": "[HV]_?S(?:YNC)?{n}|DE|DEN|HREF|DATA_?EN(?:ABLE)?", "CK": "(?:PIX|P|DOT|LCD|D)?_?CLK(?:IN)?|IDCK" },
+      "needs": ["D*8", "SYNC", "CK"],
+      "limits": { "groups": [{ "name": "Bus", "of": ["D", "SYNC", "CK"], "within": "100 ps", "from": "general practice: a sixtieth of the clock at 165 MHz" }] }
+    },
+    {
+      "name": "RF",
+      "title": "radio frequency lines",
+      "pooled": true,
+      "signals": { "BAL": "RF_?(?:IP|OP)|RF(?:IN|OUT)?_?[P+\\-]", "RF": "RF_?(?:IN|OUT|IO|C|COM)?_?\\d*|ANT_?\\d*|LNA_?(?:IN|OUT)" },
+      "needs": ["RF"],
+      "without": ["BAL"],
+      "limits": {
+        "single": { "ohms": 50, "from": "what connectors, filters and amplifiers are made for" },
+        "notes": ["Ground poured beside such a line on its own layer lowers its impedance: keep it three widths away, or work the width out with it"]
+      }
+    },
+    {
+      "name": "RF",
+      "like": "RF",
+      "pooled": true,
+      "parts": "\\bSM[ABP]\\b|\\bSMPM\\b|MMCX|U\\.?FL|\\bUMCC\\b|\\bCOAX|\\bIPEX\\b|\\bMHF",
+      "signals": { "RF": ".*" },
+      "needs": ["RF"]
+    }
+  ]
+}

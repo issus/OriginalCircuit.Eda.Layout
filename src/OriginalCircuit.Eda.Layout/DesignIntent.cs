@@ -154,6 +154,7 @@ public sealed class DesignIntent
     private readonly Dictionary<INetPin, INet> _netOf = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<INetPin, INetlistPart> _partOf = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<INetlistPart, List<INet>> _netsOf = [];
+    private readonly Dictionary<INetPin, INetPin> _across = new(ReferenceEqualityComparer.Instance);
 
     private DesignIntent(INetlist list, IntentOptions options)
     {
@@ -167,6 +168,14 @@ public sealed class DesignIntent
             _netsOf[part] = part.Pins.Select(p => _netOf.GetValueOrDefault(p)).OfType<INet>().Distinct().ToList();
             foreach (var pin in part.Pins) _partOf[pin] = part;
         }
+        foreach (var part in list.Parts)
+            // A part of two nets joins them whatever its pins are; of the others, only arrays and chokes do.
+            if (_netsOf[part].Count == 2 && _kinds[part] is PartKind.Resistor or PartKind.Capacitor or PartKind.Inductor)
+            {
+                var ends = _netsOf[part].Select(n => part.Pins.First(p => _netOf.GetValueOrDefault(p) == n)).ToList();
+                (_across[ends[0]], _across[ends[1]]) = (ends[1], ends[0]);
+            }
+            else foreach (var (a, b) in PartKinds.Channels(part)) (_across[a], _across[b]) = (b, a);
         foreach (var net in list.Nets) _roles[net] = options.Role?.Invoke(net) ?? (IsGround(net) ? NetRole.Ground : NetRole.Signal);
         foreach (var net in list.Nets.Where(n => _roles[n] == NetRole.Signal && options.Role?.Invoke(n) is null && IsSupply(n)).ToList()) _roles[net] = NetRole.Power;
         // What is behind a fuse, or behind an inductor and held up by a capacitor, is a supply as well.
@@ -310,6 +319,24 @@ public sealed class DesignIntent
     private List<INetPin> PinsOn(INetlistPart part, INet net) => part.Pins.Where(p => _netOf.GetValueOrDefault(p) == net).ToList();
 
     private bool IsGrounded(INetlistPart part) => _netsOf[part].Any(n => _roles[n] == NetRole.Ground);
+
+    // Where a signal goes on to from a net, through each small part in its way, with the pins it enters and leaves that by. A part
+    // between two nets that end at the same part is in no signal's way: it joins the two of a pair, or feeds something back.
+    internal IEnumerable<(INetPin In, INetPin Out, INet Net)> Onward(INet net)
+    {
+        foreach (var pin in net.Pins)
+            if (_across.TryGetValue(pin, out var other) && _netOf.GetValueOrDefault(other) is { } next && next != net && _roles[next] == NetRole.Signal && !Ends(net).Intersect(Ends(next)).Any())
+                yield return (pin, other, next);
+        IEnumerable<INetlistPart> Ends(INet n) => n.Pins.Where(IsEnd).Select(p => _partOf[p]);
+    }
+
+    // What a signal ends at.
+    internal bool IsEnd(INetPin pin) => IsAnchor(pin) && !_across.ContainsKey(pin);
+
+    // The pin a small part joins one of its pins to; null when it is in nothing's way.
+    internal INetPin? Across(INetPin pin) => _across.GetValueOrDefault(pin);
+
+    internal INetlistPart PartOf(INetPin pin) => _partOf[pin];
 
     // Parts that others gather round.
     private bool IsAnchor(INetPin pin) => KindOf(pin) is PartKind.Chip or PartKind.Transistor or PartKind.Connector;
@@ -576,13 +603,13 @@ public sealed class DesignIntent
             var nets = new List<INet> { start };
             var through = new List<INetlistPart>();
             for (var i = 0; i < nets.Count; i++)
-                foreach (var part in new[] { PartKind.Resistor, PartKind.Capacitor, PartKind.Inductor }.SelectMany(k => On(nets[i], k)).ToList())
+                foreach (var (pin, _, next) in Onward(nets[i]))
                 {
-                    if (_netsOf[part].Count != 2 || _netsOf[part].Any(n => _roles[n] != NetRole.Signal) || through.Contains(part)) continue;
-                    through.Add(part);
-                    nets.AddRange(_netsOf[part].Where(seen.Add));
+                    if (!seen.Add(next)) continue;
+                    if (!through.Contains(_partOf[pin])) through.Add(_partOf[pin]);
+                    nets.Add(next);
                 }
-            paths.Add(new SignalPath(nets, through, nets.SelectMany(n => n.Pins).Where(IsAnchor).ToList()));
+            paths.Add(new SignalPath(nets, through, nets.SelectMany(n => n.Pins).Where(IsEnd).ToList()));
         }
 
         var bundles = new List<NetBundle>();

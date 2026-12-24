@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using OriginalCircuit.Eda.Models.Pcb;
+using OriginalCircuit.Eda.Primitives;
 
 namespace OriginalCircuit.Eda.Layout;
 
@@ -9,6 +10,24 @@ public sealed record RulePlanOptions
 {
     /// <summary>Whether to make clearance rules of the voltages of nets.</summary>
     public bool Voltages { get; init; } = true;
+
+    /// <summary>Whether to make rules of what interfaces ask: impedances, matched lengths, and the order several devices are joined in.</summary>
+    public bool Interfaces { get; init; } = true;
+
+    /// <summary>What is at some parts, by designator, where the names of their pins do not tell it or tell it wrong: the name of an interface, or none.</summary>
+    public IReadOnlyDictionary<string, string> PartInterfaces { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>The interfaces to know; null for <see cref="InterfaceLibrary.Default"/>.</summary>
+    public InterfaceLibrary? Library { get; init; }
+
+    /// <summary>What works out impedances, for a board without impedance profiles; null for a <see cref="StaticFieldSolver"/>.</summary>
+    public IImpedanceSolver? Solver { get; init; }
+
+    /// <summary>The narrowest track, and gap in a pair, to have for an impedance; null for 0.1 mm, or less where the board's rules allow less.</summary>
+    public Coord? Narrowest { get; init; }
+
+    /// <summary>What some layers are for, by id, where the board does not tell.</summary>
+    public IReadOnlyDictionary<int, LayerUse>? LayerUses { get; init; }
 
     /// <summary>The voltages of nets the schematics give none for, or another, by the board's names for the nets.</summary>
     public IReadOnlyDictionary<string, double> Volts { get; init; } = new Dictionary<string, double>();
@@ -19,6 +38,12 @@ public sealed record RulePlanOptions
     /// </summary>
     public bool Replace { get; init; }
 }
+
+/// <summary>Two nets to make a differential pair of.</summary>
+/// <param name="Name">The pair's name.</param>
+/// <param name="PositiveNet">The positive net.</param>
+/// <param name="NegativeNet">The negative net.</param>
+public sealed record PlannedPair(string Name, string PositiveNet, string NegativeNet);
 
 /// <summary>Something to know about a design's rules.</summary>
 /// <param name="Subject">What it is about.</param>
@@ -36,6 +61,15 @@ public sealed record RuleRemark(string Subject, string Message, bool IsQuestion 
 /// </remarks>
 public sealed partial class RulePlan
 {
+    /// <summary>The interfaces the design has.</summary>
+    public IReadOnlyList<DesignInterface> Interfaces { get; private init; } = [];
+
+    /// <summary>The differential pairs to add.</summary>
+    public IReadOnlyList<PlannedPair> Pairs { get; private init; } = [];
+
+    /// <summary>The signal paths to add.</summary>
+    public IReadOnlyList<PcbSignalPath> SignalPaths { get; private init; } = [];
+
     /// <summary>The classes to add, or to give other members.</summary>
     public IReadOnlyList<PcbClass> Classes { get; private init; } = [];
 
@@ -49,7 +83,7 @@ public sealed partial class RulePlan
     public IReadOnlyList<RuleRemark> Remarks { get; private init; } = [];
 
     /// <summary>Whether the board has all of it already.</summary>
-    public bool IsDone => Classes.Count + Rules.Count + Changed.Count == 0;
+    public bool IsDone => Pairs.Count + SignalPaths.Count + Classes.Count + Rules.Count + Changed.Count == 0;
 
     /// <summary>Works out the rules a board needs.</summary>
     /// <param name="board">The board. It is not changed.</param>
@@ -62,7 +96,7 @@ public sealed partial class RulePlan
         ArgumentNullException.ThrowIfNull(intent);
         var planner = new RulePlanner(board, intent, options ?? new RulePlanOptions());
         planner.Run();
-        return new RulePlan { Classes = planner.Classes, Rules = planner.Rules, Changed = planner.Changed, Remarks = planner.Remarks };
+        return new RulePlan { Interfaces = planner.Interfaces, Pairs = planner.Pairs, SignalPaths = planner.Paths, Classes = planner.Classes, Rules = planner.Rules, Changed = planner.Changed, Remarks = planner.Remarks };
     }
 
     /// <summary>Gives the board its rules.</summary>
@@ -72,6 +106,8 @@ public sealed partial class RulePlan
     {
         ArgumentNullException.ThrowIfNull(board);
         var refused = new List<string>();
+        foreach (var p in Pairs) board.CreateDifferentialPair(p.Name, p.PositiveNet, p.NegativeNet);
+        foreach (var p in SignalPaths) board.AddSignalPath(p);
         foreach (var c in Classes) board.AddClass(c);
         foreach (var rule in Rules)
             try { board.AddDesignRule(rule); }
@@ -100,7 +136,10 @@ public sealed partial class RulePlan
             foreach (var t in those.Take(each)) text.AppendLine(CultureInfo.InvariantCulture, $"  {words(t)}");
             if (those.Count > each) text.AppendLine(CultureInfo.InvariantCulture, $"  … and {those.Count - each} more");
         }
+        List("Interfaces", Interfaces, i => i.ToString());
         if (IsDone) text.AppendLine("The board has all the rules its schematics ask for.");
+        List("Pairs", Pairs, p => $"{p.Name}: {p.PositiveNet} and {p.NegativeNet}");
+        List("Signal paths", SignalPaths, p => $"{p.Name}: {string.Join(", ", p.Pads)}");
         List("Classes", Classes, c => $"{c.Name}: {string.Join(", ", c.Members.Take(each))}{(c.Members.Count > each ? $" and {c.Members.Count - each} more" : "")}");
         List("Rules to add", Rules, r => $"{r.Name}: {BoardReport.InWords(r)}{(r.Comment is { } why ? $". {why}" : "")}");
         List("Rules to change", Changed, r => $"{r.Name}: {BoardReport.InWords(r)}{(r.Comment is { } why ? $". {why}" : "")}");

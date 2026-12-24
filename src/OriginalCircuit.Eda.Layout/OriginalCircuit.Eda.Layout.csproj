@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="$(EdaAbstractionsProject)" />
     <InternalsVisibleTo Include="OriginalCircuit.Eda.Layout.Tests" />
+    <EmbeddedResource Include="Interfaces.json" LogicalName="Interfaces.json" />
   </ItemGroup>
 
 </Project>

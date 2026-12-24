@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using OriginalCircuit.Eda.Models.Nets;
+using OriginalCircuit.Eda.Primitives;
 
 namespace OriginalCircuit.Eda.Layout;
 
@@ -86,6 +87,11 @@ public static partial class PartKinds
     /// <returns>Its inductance in henries; null when the schematic does not say.</returns>
     public static double? Henries(INetlistPart part) => Value(part.Comment, 'H') ?? Value(part.Parameter("Inductance"), 'H') ?? Value(part.Parameter("Value"), 'H');
 
+    /// <summary>A resistor's value, or that of each in an array.</summary>
+    /// <param name="part">The part.</param>
+    /// <returns>Its resistance in ohms; null when the schematic does not say.</returns>
+    public static double? Ohms(INetlistPart part) => Value(part.Comment, '\x3A9') ?? Value(part.Parameter("Resistance"), '\x3A9') ?? Value(part.Parameter("Value"), '\x3A9');
+
     /// <summary>Reads the voltage a supply's name tells: 3.3 for 3V3 or VDD_3V3, 12.5 for +12V5, 5 for 5V_USB.</summary>
     /// <param name="name">The net's name.</param>
     /// <returns>The voltage; null when the name does not tell one.</returns>
@@ -99,6 +105,37 @@ public static partial class PartKinds
 
     // A fuse, of either kind: what is on both sides of it is one supply.
     internal static bool IsFuse(INetlistPart part) => part.Pins.Count == 2 && Letters().Match(part.Designator).Value.ToUpperInvariant() is "F" or "FU" or "PTC";
+
+    /// <summary>
+    /// The pins a part joins in pairs without being what a signal ends at: the two of a resistor, and those of each resistor in an
+    /// array or each winding of a choke. Which belong together is told by the symbol, where they are drawn across from each other,
+    /// and otherwise by how arrays are numbered, down one side and up the other.
+    /// </summary>
+    /// <param name="part">The part.</param>
+    /// <returns>The pairs; empty for any other part, and for a choke whose symbol does not tell.</returns>
+    public static IReadOnlyList<(INetPin A, INetPin B)> Channels(INetlistPart part)
+    {
+        ArgumentNullException.ThrowIfNull(part);
+        var pins = part.Pins.DistinctBy(p => p.PinDesignator, StringComparer.OrdinalIgnoreCase).ToList();
+        var letters = Letters().Match(part.Designator).Value.ToUpperInvariant();
+        if (pins.Count == 2) return letters is "R" or "C" or "L" or "FB" or "RS" ? [(pins[0], pins[1])] : [];
+        var isArray = letters is "R" or "RN" or "RA" or "RP" or "RR" or "RM" && pins.Count >= 4 && pins.Count % 2 == 0
+            && part.Parameter("Circuit Type")?.Contains("bus", StringComparison.OrdinalIgnoreCase) != true;
+        if (!isArray && !(letters is "L" or "FL" or "CM" or "CMC" or "FB" && pins.Count == 4)) return [];
+        var drawn = new[] { Across(p => p.Location.Y, p => p.Location.X), Across(p => p.Location.X, p => p.Location.Y) }.Where(d => d.Pairs.Count > 0).ToList();
+        if (drawn.Count > 0) return drawn.MaxBy(d => d.Distance).Pairs;
+        if (!isArray || pins.Any(p => !int.TryParse(p.PinDesignator, out _))) return [];
+        var byNumber = pins.OrderBy(p => int.Parse(p.PinDesignator, CultureInfo.InvariantCulture)).ToList();
+        return Enumerable.Range(0, pins.Count / 2).Select(i => (byNumber[i], byNumber[pins.Count - 1 - i])).ToList();
+
+        // The two in each row, when every row has two; the sides of a symbol are farther apart than its rows.
+        (List<(INetPin, INetPin)> Pairs, double Distance) Across(Func<INetPin, Coord> row, Func<INetPin, Coord> along)
+        {
+            var rows = pins.GroupBy(p => (p.Sheet, row(p))).Select(g => g.ToList()).ToList();
+            return rows.Any(r => r.Count != 2 || along(r[0]) == along(r[1])) ? ([], 0)
+                : (rows.Select(r => (r[0], r[1])).ToList(), rows.Min(r => Math.Abs((along(r[0]) - along(r[1])).ToMm())));
+        }
+    }
 
     // The pins of a transistor: which end is which matters where two make a half bridge.
     internal static bool IsDrain(INetPin pin) => pin.PinName is { } n && (n.Equals("D", StringComparison.OrdinalIgnoreCase) || n.StartsWith("DRAIN", StringComparison.OrdinalIgnoreCase));

@@ -645,12 +645,23 @@ internal sealed class EditRunner
         if (_intent is null) throw new EditException("no schematics were given to make rules of");
         var volts = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         if (a.Has("volts")) foreach (var name in a.Inner("volts").FieldNames) volts[a.NetNamed(name)] = a.Inner("volts").Number(name);
-        var plan = RulePlan.Make(_board, _intent, new RulePlanOptions { Voltages = a.Flag("voltages", true), Volts = volts, Replace = a.Flag("replace", false) });
+        var parts = a.Has("parts") ? a.Inner("parts").FieldNames.ToDictionary(p => p, p => a.Inner("parts").Text(p), StringComparer.OrdinalIgnoreCase) : [];
+        RulePlan plan;
+        try
+        {
+            plan = RulePlan.Make(_board, _intent, new RulePlanOptions
+            {
+                Voltages = a.Flag("voltages", true), Interfaces = a.Flag("interfaces", true), PartInterfaces = parts,
+                Library = a.Has("library") ? InterfaceLibrary.Read($$"""{ "interfaces": {{a.Raw("library")}} }""", InterfaceLibrary.Default) : null, Narrowest = a.MmOr("narrowest"), LayerUses = _uses, Volts = volts, Replace = a.Flag("replace", false),
+            });
+        }
+        catch (Exception x) when (x is ArgumentException or FormatException) { throw new EditException(char.ToLowerInvariant(x.Message[0]) + x.Message[1..].TrimEnd('.')); }
+        Notes.AddRange(plan.Interfaces.Select(i => i.ToString()));
         Notes.AddRange(plan.Rules.Concat(plan.Changed).Select(r => $"{r.Name}: {BoardReport.InWords(r)}{(r.Comment is { } why ? $". {why}" : "")}"));
         Notes.AddRange(plan.Remarks.Select(r => $"{r.Subject}: {r.Message}"));
         Notes.AddRange(plan.Apply(_board).Select(r => $"left out, as the board's format cannot state it: {r}"));
         Changed();
-        return plan.IsDone ? "the board has all the rules its schematics ask for" : $"{plan.Classes.Count} classes and {plan.Rules.Count} rules added, {plan.Changed.Count} changed";
+        return plan.IsDone ? "the board has all the rules its schematics ask for" : $"{plan.Rules.Count} rules added and {plan.Changed.Count} changed, with {plan.Classes.Count} classes, {plan.Pairs.Count} pairs and {plan.SignalPaths.Count} signal paths";
     }
 
     public string Rule(EditArguments a)
@@ -689,7 +700,7 @@ internal sealed class EditRunner
         PcbRuleScope scope = new PcbRuleScope.All();
         if (a.Has("class")) scope = new PcbRuleScope.Test(PcbScopeTest.NetClass, _board.Classes.FirstOrDefault(c => c.Kind == PcbClassKind.Net && Same(c.Name, a.Text("class")))?.Name ?? throw new EditException($"the board has no net class {a.Text("class")}"));
         else if (a.Has("nets")) scope = a.Nets("nets").Select(n => (PcbRuleScope)new PcbRuleScope.Test(PcbScopeTest.Net, n)).Aggregate((x, y) => new PcbRuleScope.Or(x, y));
-        var kinds = new PcbRuleConstraint[] { new PcbRuleConstraint.Clearance(default), new PcbRuleConstraint.TrackWidth(default), new PcbRuleConstraint.MatchedLength(default), new PcbRuleConstraint.Length(default, default) }.Select(c => Limit(a, c)).OfType<PcbRuleConstraint>().ToList();
+        var kinds = new PcbRuleConstraint[] { new PcbRuleConstraint.Clearance(default), new PcbRuleConstraint.TrackWidth(default), new PcbRuleConstraint.MatchedLength(default) { BetweenPairs = true }, new PcbRuleConstraint.Length(default, default) }.Select(c => Limit(a, c)).OfType<PcbRuleConstraint>().ToList();
         if (kinds.Count != 1) throw new EditException("it needs one of \"clearance\", \"width\", \"tolerance\", \"delay\" and \"length\"");
         _board.AddDesignRule(new PcbDesignRule(name, kinds[0], scope) { Priority = (int)(a.NumberOr("priority") ?? 1) });
         Changed();

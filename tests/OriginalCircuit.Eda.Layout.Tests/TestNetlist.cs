@@ -4,14 +4,14 @@ using OriginalCircuit.Eda.Primitives;
 
 namespace OriginalCircuit.Eda.Layout.Tests;
 
-// A netlist in memory, of no format. Pins are given as "IC1.VIN", their names being what their designators are.
+// A netlist in memory, of no format. Pins are given as "IC1.VIN", their names being what their designators are, or as "IC1.7:VIN".
 internal sealed class TestNetlist : INetlist
 {
-    private sealed class Pin(string designator, string pin, int sheet) : INetPin
+    private sealed class Pin(string designator, string pin, string name, int sheet) : INetPin
     {
         public string Designator => designator;
         public string PinDesignator => pin;
-        public string? PinName => pin;
+        public string? PinName => name;
         public PinElectricalType ElectricalType => PinElectricalType.Passive;
         public IReadOnlyList<string> SchematicPath => [designator];
         public int Sheet => sheet;
@@ -97,7 +97,8 @@ internal sealed class TestNetlist : INetlist
         {
             var dot = name.IndexOf('.');
             var part = _parts.First(p => p.Designator == name[..dot]);
-            var pin = new Pin(part.Designator, name[(dot + 1)..], part.Sheet) { WireGroup = _groups };
+            var (of, colon) = (name[(dot + 1)..], name.IndexOf(':'));
+            var pin = colon < 0 ? new Pin(part.Designator, of, of, part.Sheet) { WireGroup = _groups } : new Pin(part.Designator, name[(dot + 1)..colon], name[(colon + 1)..], part.Sheet) { WireGroup = _groups };
             part.Own.Add(pin);
             to.Own.Add(pin);
         }
