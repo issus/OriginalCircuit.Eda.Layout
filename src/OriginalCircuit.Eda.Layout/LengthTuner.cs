@@ -92,6 +92,7 @@ public sealed class LengthTuner
         public Pt A, B;
         public double Width;
         public IPcbTrack? Original;      // null for a new one
+        public object? Root;             // the track on the board it is, or takes the place of part of
         public RoutedArc? Arc;
     }
 
@@ -107,6 +108,7 @@ public sealed class LengthTuner
     private readonly BoardLengths _lengths;
     private readonly Dictionary<string, List<Piece>> _pieces = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (double Length, double Delay)> _added = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<object, (double Length, double Delay)> _addedOn = new(ReferenceEqualityComparer.Instance);    // by the track it was
     private readonly Dictionary<string, IPcbDifferentialPair> _pairOf = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TunedLength> _done = new(StringComparer.OrdinalIgnoreCase);
 
@@ -172,10 +174,11 @@ public sealed class LengthTuner
         // The nets of a pair first, since evening them out changes how long the pair is.
         foreach (var g in _lengths.Matched().OrderBy(g => g.Kind != LengthFindingKind.UnmatchedInPair))
         {
-            var byDelay = g.Constraint.DelayTolerance is not null;
-            var tolerance = g.Constraint.DelayTolerance ?? g.Constraint.Tolerance.ToMm();
-            var target = g.Members.Max(m => Now(m, byDelay));
-            if (g.Members.All(m => target - Now(m, byDelay) <= tolerance)) foreach (var m in g.Members) Tell(m, target, tolerance, byDelay, null);
+            var (byDelay, tolerance) = (g.ByDelay, g.Tolerance);
+            double Is(string m) => g.IsPaths ? PathNow(m, byDelay) : Now(m, byDelay);
+            var target = g.Members.Max(Is);
+            if (g.Members.All(m => target - Is(m) <= tolerance)) foreach (var m in g.Members) Tell(m, target, tolerance, byDelay, null, g.IsPaths);
+            else if (g.IsPaths) TunePaths(g.Members, target, tolerance, byDelay);
             else Tune(g.Members, target, tolerance, byDelay);
         }
         return Result();
@@ -236,10 +239,82 @@ public sealed class LengthTuner
         return byDelay ? was.Delay : was.Length.ToMm();
     }
 
-    private void Tell(string name, double target, double tolerance, bool byDelay, string? reason)
+    private void Tell(string name, double target, double tolerance, bool byDelay, string? reason, bool isPath = false)
     {
-        var now = Now(name, byDelay);
-        _done[name] = new TunedLength(name, Before(name, byDelay), target, now, Math.Abs(target - now) <= tolerance ? null : reason ?? "It is longer than it was to be.");
+        var now = isPath ? PathNow(name, byDelay) : Now(name, byDelay);
+        var was = !isPath ? Before(name, byDelay) : byDelay ? _lengths.SignalPath(name)!.Delay : _lengths.SignalPath(name)!.Length.ToMm();
+        _done[name] = new TunedLength(name, was, target, now, Math.Abs(target - now) <= tolerance ? null : reason ?? "It is longer than it was to be.");
+    }
+
+    // How long a signal path is now: what its nets gained elsewhere is not on its way.
+    private double PathNow(string name, bool byDelay)
+    {
+        var was = _lengths.SignalPath(name)!;
+        double length = was.Length.ToMm(), delay = was.Delay;
+        foreach (var track in was.Along)
+            if (_addedOn.TryGetValue(track, out var added)) (length, delay) = (length + added.Length, delay + added.Delay);
+        return byDelay ? delay : length;
+    }
+
+    // Lengthens signal paths, each on tracks of its own: another that shares one would get longer with it.
+    private void TunePaths(IReadOnlyCollection<string> names, double target, double tolerance, bool byDelay)
+    {
+        var aim = target - tolerance / 2;
+        var left = names.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(TurnOf).ThenBy(n => PathNow(n, byDelay)).ToList();
+        bool Matches(string n) => target - PathNow(n, byDelay) <= tolerance * 0.9;
+        while (left.Count > 0)
+        {
+            var way = _rules.Ways.Named(left[0])!;
+            left.RemoveAt(0);
+            var partner = _rules.Ways.PartnerOf(way) is { } other && left.FindIndex(n => string.Equals(n, other.Name, StringComparison.OrdinalIgnoreCase)) is >= 0 and var at ? other : null;
+            if (partner is not null) left.RemoveAll(n => string.Equals(n, partner.Name, StringComparison.OrdinalIgnoreCase));
+            var both = partner is null ? new[] { way } : [way, partner];
+            if (both.All(w => Matches(w.Name)))
+            {
+                foreach (var w in both) Tell(w.Name, target, tolerance, byDelay, null, true);
+                continue;
+            }
+            // The two of a pair together as far as the longer of them needs, and the shorter by itself for the rest.
+            var most = aim;
+            if (partner is not null)
+            {
+                foreach (var net in way.Nets.Where(_pairOf.ContainsKey).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    var need = aim - Math.Max(PathNow(way.Name, byDelay), PathNow(partner.Name, byDelay));
+                    if (OnlyOn(both, () => LengthenPair(_pairOf[net], need, byDelay)) is null) break;
+                }
+                most = Math.Min(aim, Math.Max(PathNow(way.Name, byDelay), PathNow(partner.Name, byDelay)));
+            }
+            foreach (var w in both)
+            {
+                string? reason = null;
+                // On the net with the longest straight track first; what that has no room for goes on the others.
+                foreach (var net in w.Nets.Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(n => PiecesOf(n).Where(p => p.Arc is null).Select(p => Length(p.A, p.B)).DefaultIfEmpty(0).Max()))
+                    if ((reason = OnlyOn([w], () => Lengthen(net, most - PathNow(w.Name, byDelay), byDelay))) is null) break;
+                Tell(w.Name, target, tolerance, byDelay, reason, true);
+            }
+        }
+    }
+
+    private HashSet<object>? _may;
+
+    // Does something to only those tracks that some paths go along, and that no other path does.
+    private string? OnlyOn(IReadOnlyCollection<SignalWays.Way> ways, Func<string?> what)
+    {
+        _may = ways.SelectMany(w => _lengths.SignalPath(w.Name)!.Along).ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var other in ways.SelectMany(w => w.Nets).Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(n => _rules.Ways.ByNet[n]).Distinct().Where(o => !ways.Contains(o)))
+            if (_lengths.SignalPath(other.Name) is { } path) _may.ExceptWith(path.Along);
+        try { return what(); }
+        finally { _may = null; }
+    }
+
+    private bool MayUse(Piece p) => _may is null || p.Root is not null && _may.Contains(p.Root);
+
+    // What needs the most has the choice of room.
+    private int TurnOf(string name)
+    {
+        var at = _options.First.ToList().FindIndex(f => string.Equals(f, name, StringComparison.OrdinalIgnoreCase));
+        return at < 0 ? int.MaxValue : at;
     }
 
     private void Tune(IReadOnlyCollection<string> names, double target, double tolerance, bool byDelay)
@@ -247,13 +322,7 @@ public sealed class LengthTuner
         // What matches already is left alone, unless only just: another program may measure it a little differently.
         bool Matches(string n) => target - Now(n, byDelay) <= tolerance * 0.9;
         var aim = target - tolerance / 2;      // no more copper than it takes, and well within what is allowed
-        // What needs the most has the choice of room.
-        int Turn(string n)
-        {
-            var at = _options.First.ToList().FindIndex(f => string.Equals(f, n, StringComparison.OrdinalIgnoreCase));
-            return at < 0 ? int.MaxValue : at;
-        }
-        var left = names.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(Turn).ThenBy(n => Now(n, byDelay)).ToList();
+        var left = names.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(TurnOf).ThenBy(n => Now(n, byDelay)).ToList();
         while (left.Count > 0)
         {
             var name = left[0];
@@ -301,7 +370,7 @@ public sealed class LengthTuner
         var shapes = _board.ByNet[net].Where(s => s is { Component: null, Zone: null, Source: IPcbTrack }).ToList();
         return _pieces[net] = shapes.Where(s => s.Lines.Length == 1).Select(s => (Shape: s, Track: (IPcbTrack)s.Source))
             .Where(t => (_options.Layers is null || _options.Layers.Contains(t.Shape.Layer)) && _options.MayChange?.Invoke(t.Track) != false)
-            .Select(t => new Piece { Net = net, Shape = t.Shape, A = t.Shape.Lines[0].A, B = t.Shape.Lines[0].B, Width = t.Shape.Radius * 2, Original = t.Track }).ToList();
+            .Select(t => new Piece { Net = net, Shape = t.Shape, A = t.Shape.Lines[0].A, B = t.Shape.Lines[0].B, Width = t.Shape.Radius * 2, Original = t.Track, Root = t.Track }).ToList();
     }
 
     private const string NoRoom = "There is no room beside its tracks for all it is short of.";
@@ -317,7 +386,7 @@ public sealed class LengthTuner
         var least = byDelay ? 0.003 : 0.0005;
         if (need <= least) return null;
         var partner = _pairOf.TryGetValue(net, out var pair) ? Other(pair, net) : null;
-        var runs = PiecesOf(net).Where(p => p.Arc is null && Length(p.A, p.B) > 0)
+        var runs = PiecesOf(net).Where(p => p.Arc is null && Length(p.A, p.B) > 0 && MayUse(p))
             .Select(p => (Piece: p, Beside: partner is not null && RunsBeside(p, partner))).OrderBy(r => r.Beside).ThenByDescending(r => Length(r.Piece.A, r.Piece.B)).ToList();
         foreach (var (piece, beside) in runs)
         {
@@ -336,8 +405,8 @@ public sealed class LengthTuner
         var least = byDelay ? 0.003 : 0.0005;
         if (need <= least) return null;
         var runs = new List<(double Length, Piece P, Piece N)>();
-        foreach (var p in PiecesOf(pair.PositiveNetName).Where(p => p.Arc is null))
-            foreach (var n in PiecesOf(pair.NegativeNetName).Where(n => n.Arc is null && n.Shape.Layer == p.Shape.Layer))
+        foreach (var p in PiecesOf(pair.PositiveNetName).Where(p => p.Arc is null && MayUse(p)))
+            foreach (var n in PiecesOf(pair.NegativeNetName).Where(n => n.Arc is null && n.Shape.Layer == p.Shape.Layer && MayUse(n)))
                 if (Beside(p, n) is { } b) runs.Add((b.To - b.From, p, n));
         foreach (var (_, p, n) in runs.OrderByDescending(r => r.Length))
         {
@@ -546,7 +615,13 @@ public sealed class LengthTuner
             Straight(here, At(s.To, s.Offset));
             var length = made;
             var (was, delay) = _added.GetValueOrDefault(piece.Net);
-            _added[piece.Net] = (was + length, delay + length * _lengths.DelayOf(piece.Net, layer, piece.Width).PerMm);
+            var slower = length * _lengths.DelayOf(piece.Net, layer, piece.Width).PerMm;
+            _added[piece.Net] = (was + length, delay + slower);
+            if (piece.Root is { } root)
+            {
+                var (had, late) = _addedOn.GetValueOrDefault(root);
+                _addedOn[root] = (had + length, late + slower);
+            }
 
             void Straight(Pt a, Pt b)
             {
@@ -571,6 +646,7 @@ public sealed class LengthTuner
 
             void Add(Piece p)
             {
+                p.Root = piece.Root;
                 list.Add(p);
                 _board.Index.Add(p.Shape);
             }

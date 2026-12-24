@@ -58,7 +58,7 @@ public sealed partial class Autorouter
     private void RouteBands(List<NetPlan> work, Func<bool> isLate, IProgress<RoutingProgress>? progress, bool relay)
     {
         var poured = _document.Zones.Select(z => z.NetName).OfType<string>().Concat(_board.Planes.Values).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var plans = work.Where(n => n.Pair is null && !poured.Contains(n.Net) && !HasTolls(n) && !n.Islands.Any(i => i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
+        var plans = work.Where(n => n.Pair is null && !poured.Contains(n.Net) && !GoesOnGrid(n) && !n.Islands.Any(i => i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
         if (!relay && !plans.Any(n => Open(n).Count > 1)) return;
         if (Spread(plans.OrderBy(n => n.Turn).ThenBy(n => n.Bus?.Place ?? int.MaxValue).ThenBy(n => n.Bus?.Plans.IndexOf(n) ?? 0).ThenBy(n => !n.IsFast).ThenBy(n => n.Order).ThenBy(n => n.Net, StringComparer.OrdinalIgnoreCase).ToList(), relay) is not { } nets) return;
 

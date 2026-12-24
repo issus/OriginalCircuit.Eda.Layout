@@ -63,6 +63,9 @@ public sealed record NetRules(string Net, int Layer)
     /// <summary>How far the pair may run apart; null for no limit.</summary>
     public Coord? MaxUncoupledLength { get; init; }
 
-    /// <summary>The nets its length is to match; empty for none.</summary>
+    /// <summary>The nets its length is to match, by itself or as part of a signal path; empty for none.</summary>
     public IReadOnlyList<string> MatchedWith { get; init; } = [];
+
+    /// <summary>Whether its pads are to be joined one after another, with no branches.</summary>
+    public bool IsChain { get; init; }
 }

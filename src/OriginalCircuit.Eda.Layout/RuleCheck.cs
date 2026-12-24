@@ -27,6 +27,12 @@ public enum RuleFindingKind
 
     /// <summary>Copper is too near the board's edge, or beyond it.</summary>
     EdgeClearance,
+
+    /// <summary>A net whose pads are to be joined one after another has a pad on a branch.</summary>
+    Topology,
+
+    /// <summary>Tracks run where the copper their return current should have beneath or above them is missing.</summary>
+    ReturnPath,
 }
 
 /// <summary>An object that breaks a rule by itself, or against another hole or the board's edge.</summary>
@@ -49,6 +55,12 @@ public static class RuleCheck
 {
     // Widths worked out for an impedance are rounded, half a micrometre up or down.
     private const int Rounding = 200;
+
+    // The way from a pad to a via beside it, or from a ball to an inner layer, is no branch yet.
+    private const double LongestStub = 2.5;
+
+    // Less than this at a stretch without copper beneath is the opening round a via that a track passes.
+    private const double ShortestGap = 1;
 
     /// <summary>Checks a board.</summary>
     /// <param name="board">The board.</param>
@@ -147,7 +159,68 @@ public static class RuleCheck
                     $"{LayoutBoard.Describe(s)} is {(gap <= 0 ? "on or over" : $"{Mm(Whole(gap))} mm from")} the board's edge, not {Mm(Whole(need))} mm inside"));
             }
         }
+        foreach (var net in board.Nets.Select(n => n.Name).Where(rules.IsChain))
+        {
+            if (rules.RoleOf(net) is NetRole.Power or NetRole.Ground || NetChain.Stubs(layout, net) is not { } stubs) continue;
+            var rule = rules.RuleFor<PcbRuleConstraint.Topology>(new(PcbScopeTest.Track, net, 0))!.Name;
+            foreach (var (pad, stub) in stubs)
+                if (stub > LongestStub * LayoutBoard.Millimetre)
+                    found.Add(new RuleFinding(RuleFindingKind.Topology, pad, null, net, null, pad.Location, Whole(stub), Coord.FromMm(LongestStub),
+                        $"pad {(owner.GetValueOrDefault(pad)?.Designator is { } d ? d + "." : "")}{pad.Designator} ({net}) is on a branch {Mm(Whole(stub))} mm long, where the net's pads are to be joined one after another ({rule})"));
+        }
+        ReturnPaths(layout, found);
         return found;
+    }
+
+    // Whether tracks have the copper their return current runs in on both their edges and as far beyond as asked.
+    private static void ReturnPaths(LayoutBoard layout, List<RuleFinding> found)
+    {
+        var (board, rules) = (layout.Board, layout.Rules);
+        if (!rules.InForce.Any(r => r.Constraint is PcbRuleConstraint.ReturnPath)) return;
+        var profiles = board.ImpedanceProfiles.GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var supplies = layout.Shapes.Where(s => s is { Kind: PcbScopeTest.Zone or PcbScopeTest.Region or PcbScopeTest.Fill, Net: not null } && rules.RoleOf(s.Net) is NetRole.Ground or NetRole.Power).ToLookup(s => s.Layer);
+        // Where nothing is poured yet there is nothing to tell.
+        bool IsKnown(int layer) => layout.Planes.ContainsKey(layer) || supplies[layer].Any() || !board.Zones.Any(z => z.Layers.Contains(layer));
+        foreach (var net in layout.ByNet.Select(n => n.Key).Where(n => rules.RoleOf(n) is not (NetRole.Power or NetRole.Ground)).Order(StringComparer.OrdinalIgnoreCase))
+            foreach (var layer in layout.ByNet[net].Where(s => s.Kind is PcbScopeTest.Track or PcbScopeTest.Arc && s.Component is null).GroupBy(s => s.Layer).OrderBy(g => g.Key))
+            {
+                var at = layout.Copper.FindIndex(c => c.Id == layer.Key);
+                if (at < 0 || rules.RuleFor<PcbRuleConstraint.ReturnPath>(new(PcbScopeTest.Track, net, layer.Key)) is not { Constraint: PcbRuleConstraint.ReturnPath asked } rule) continue;
+                // The layers its impedance is against, or else those next to it. A profile that leaves the layer out has nothing to say of it.
+                PcbImpedanceTrack? made = null;
+                if (asked.Profile is { } name && profiles.TryGetValue(name, out var profile) && !profile.ByLayer.TryGetValue(layer.Key, out made)) continue;
+                var beside = made is { References.Count: > 0 } ? made.References : new[] { at - 1, at + 1 }.Where(i => i >= 0 && i < layout.Copper.Count).Select(i => layout.Copper[i].Id).ToList();
+                if (beside.Count == 0 || !beside.All(IsKnown)) continue;
+                var places = asked.IgnoresOwnOpenings ? layout.ByNet[net].Where(s => s.Kind is PcbScopeTest.Via or PcbScopeTest.ThroughHolePad).ToList() : [];
+                double worst = 0, whole = 0;
+                var where = default(Pt);
+                foreach (var s in layer)
+                {
+                    double here = 0;
+                    var margin = s.Radius + asked.Margin.ToRaw();
+                    foreach (var (a, b) in s.Lines)
+                    {
+                        var length = NetGraph.Length(a, b);
+                        if (length < 1) continue;
+                        var side = new Pt(-(b.Y - a.Y), b.X - a.X) * (margin / length);
+                        var steps = Math.Max(1, (int)Math.Ceiling(length / (0.1 * LayoutBoard.Millimetre)));
+                        for (var k = 0; k < steps; k++)
+                        {
+                            var p = Pt.Lerp(a, b, (k + 0.5) / steps);
+                            var isBare = !beside.Any(l => layout.Planes.ContainsKey(l) || new[] { p, p + side, p - side }.All(q => supplies[l].Any(z => Over(z, q))))
+                                && !places.Any(o => CopperShape.Gap(new CopperShape { Source = o, Kind = s.Kind, Layer = o.Layer, Lines = [(p, p)] }.Measure(), o, margin + 0.5 * LayoutBoard.Millimetre).Gap < margin + 0.5 * LayoutBoard.Millimetre);
+                            if (!isBare) { here = 0; continue; }
+                            whole += length / steps;
+                            if ((here += length / steps) > worst) (worst, where) = (here, p);
+                        }
+                    }
+                }
+                if (worst <= ShortestGap * LayoutBoard.Millimetre) continue;
+                found.Add(new RuleFinding(RuleFindingKind.ReturnPath, layer.First().Source, null, net, layer.Key, where.ToCoordPoint(), Whole(whole), Coord.Zero,
+                    $"{net} runs {Mm(Whole(whole))} mm on {layout.LayerName(layer.Key)} without whole copper for its return current, {Mm(asked.Margin)} mm past its edges, on {string.Join(" or ", beside.Select(layout.LayerName))} ({rule.Name})"));
+            }
+
+        static bool Over(CopperShape s, Pt at) => at.X >= s.MinX && at.X <= s.MaxX && at.Y >= s.MinY && at.Y <= s.MaxY && s.Areas.Any(a => a.Contains(at));
     }
 
     private static Coord Middle(Coord a, Coord b) => Coord.FromRaw((int)(((long)a.ToRaw() + b.ToRaw()) / 2));

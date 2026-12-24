@@ -47,6 +47,12 @@ public enum ProblemKind
     /// <summary>The two tracks of a pair are too near each other, or apart for too long.</summary>
     Pair,
 
+    /// <summary>A pad is on a branch of a net whose pads are to be joined one after another.</summary>
+    Topology,
+
+    /// <summary>A track has no whole copper beneath or above it where a rule asks for it.</summary>
+    ReturnPath,
+
     /// <summary>A net's copper carries less than the current asked for.</summary>
     Current,
 
@@ -85,7 +91,7 @@ public sealed record BoardProblem(ProblemKind Kind, string Subject, string Messa
 /// <param name="Copper">Its tracks, arcs and vias, one text each.</param>
 public sealed record NetState(string Net, Coord Length, double Delay, int Vias, IReadOnlyList<string> Copper);
 
-/// <summary>Nets or pairs that a rule wants alike, as they were when the board was measured.</summary>
+/// <summary>Nets, pairs or signal paths that a rule wants alike, as they were when the board was measured.</summary>
 /// <param name="Rule">The rule.</param>
 /// <param name="Limit">The most they may differ by: millimetres, or picoseconds.</param>
 /// <param name="IsDelay">Whether it is delay that must match.</param>
@@ -180,7 +186,7 @@ public sealed class BoardReport
             if (string.CompareOrdinal(one, two) > 0) (one, two) = (two, one);
             problems.Add(gap <= 0
                 ? new BoardProblem(ProblemKind.Short, $"{one} / {two} / {Layer(a.Layer)}", $"{one} and {two} touch on {Layer(a.Layer)}", at.ToCoordPoint())
-                : new BoardProblem(ProblemKind.Clearance, $"{one} / {two} / {Layer(a.Layer)}", $"{one} and {two} are {Short(gap, required)} mm apart on {Layer(a.Layer)}, not {F(required / LayoutBoard.Millimetre)}", at.ToCoordPoint()));
+                : new BoardProblem(ProblemKind.Clearance, $"{one} / {two} / {Layer(a.Layer)}", $"{one} and {two} are {Short(gap, required)} mm apart on {Layer(a.Layer)}, not {F(required / LayoutBoard.Millimetre)}{(rules.ClearanceRule(a, b) is { } rule ? $" ({rule})" : "")}", at.ToCoordPoint()));
         }
         foreach (var m in Ratsnest.Find(layout))
             problems.Add(new BoardProblem(ProblemKind.Unrouted, m.NetName, m.Length.ToMm() < 0.001 ? $"{m.NetName} is open between copper that lies over each other on different layers" : $"{m.NetName} is open over {F(m.Length.ToMm())} mm, to {Place(m.To, board.Origin)}", m.From));
@@ -251,19 +257,11 @@ public sealed class BoardReport
         {
             Problems = problems.OrderBy(p => p.Kind).ThenBy(p => p.Subject, StringComparer.OrdinalIgnoreCase).ToList(),
             Nets = nets, Parts = placement, Zones = zones, Origin = board.Origin,
-            Matched = lengths.Matched().Where(g => g.Members.Count > 1).Select(g => new MatchedGroup(g.Rule, g.Constraint.DelayTolerance ?? g.Constraint.Tolerance.ToMm(), g.Constraint.DelayTolerance is not null,
-                g.Members.ToDictionary(m => m, m => Measured(lengths, board, g, m), StringComparer.OrdinalIgnoreCase))).ToList(),
+            Matched = lengths.Matched().Where(g => g.Members.Count > 1).Select(g => new MatchedGroup(g.Rule, g.Tolerance, g.ByDelay,
+                g.Members.ToDictionary(m => m, m => lengths.Measure(g, m, g.ByDelay), StringComparer.OrdinalIgnoreCase))).ToList(),
             Rules = board.DesignRules.GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => string.Join("; ", g.Select(r => InWords(r))), StringComparer.OrdinalIgnoreCase),
             NotChecked = Unchecked(rules),
         };
-    }
-
-    private static double Measured(BoardLengths lengths, IPcbDocument board, BoardLengths.MatchGroup group, string member)
-    {
-        var byDelay = group.Constraint.DelayTolerance is not null;
-        if (group.Kind != LengthFindingKind.UnmatchedPair) return lengths.Net(member) is var n && byDelay ? n.Delay : n.Length.ToMm();
-        var pair = lengths.Pair(board.DifferentialPairs.First(p => string.Equals(p.Name, member, StringComparison.OrdinalIgnoreCase)));
-        return byDelay ? pair.Delay : (pair.Positive.Length.ToMm() + pair.Negative.Length.ToMm()) / 2;
     }
 
     // Vias with tracks and arcs of their own net that end on their copper and not at their centre. A corner within the via is no
@@ -326,6 +324,8 @@ public sealed class BoardReport
             PcbRuleConstraint.RoutingLayers l => $"layers {string.Join(",", l.Layers)}",
             PcbRuleConstraint.MatchedLength m => $"matched {(m.DelayTolerance is { } ps ? $"{ps.ToString("0.###", Plain)} ps" : $"{M(m.Tolerance)} mm")}",
             PcbRuleConstraint.Length l => $"length {M(l.Min)} to {M(l.Max)}",
+            PcbRuleConstraint.Topology t => t.Order == PcbTopology.DaisyChain ? "pads joined one after another" : "pads joined the shortest way",
+            PcbRuleConstraint.ReturnPath p => $"return path {M(p.Margin)} past its edges",
             PcbRuleConstraint.Other o => o.Kind + string.Concat(o.Values.Where(v => v.Key is not ("PRIORITY" or "UNIQUEID")).Select(v => $" {v.Key}={v.Value}")),
             var c => c.ToString(),
         };

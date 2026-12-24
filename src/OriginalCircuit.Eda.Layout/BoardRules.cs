@@ -7,12 +7,14 @@ namespace OriginalCircuit.Eda.Layout;
 
 /// <summary>
 /// What a board's design rules say about its nets. Of the rules of a kind that cover something, the most important
-/// counts. A rule whose scope is not understood might cover it, so its clearance is kept as well.
+/// counts, but for matched lengths: every one of those makes a group of its own. A rule whose scope is not understood might
+/// cover it, so its clearance is kept as well.
 /// </summary>
 public sealed partial class BoardRules
 {
     private readonly Dictionary<(PcbClassKind, string), HashSet<string>> _classes = new();
     private readonly Dictionary<string, string> _pairOfNet = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<PcbDesignRule> _aboutPaths = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, PcbImpedanceProfile> _profiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _nets;
     private readonly List<IPcbDifferentialPair> _pairs;
@@ -28,7 +30,13 @@ public sealed partial class BoardRules
     private readonly double _default;
 
     // What a scope can ask about.
-    internal readonly record struct Subject(PcbScopeTest Kind, string? Net, int Layer, IPcbComponent? Component = null, IPcbZone? Zone = null, string? Pad = null, string? Pair = null, bool IsBareHole = false);
+    internal readonly record struct Subject(PcbScopeTest Kind, string? Net, int Layer, IPcbComponent? Component = null, IPcbZone? Zone = null, string? Pad = null, string? Pair = null, bool IsBareHole = false)
+    {
+        // The name of a signal path, for a question about the whole of it.
+        public string? Path { get; init; }
+
+        public static Subject OfPath(string name) => new(PcbScopeTest.SignalPath, null, 0) { Path = name };
+    }
 
     /// <summary>Reads a board's rules.</summary>
     /// <param name="board">The board.</param>
@@ -52,6 +60,8 @@ public sealed partial class BoardRules
         _roles = new Lazy<Dictionary<string, NetRole>>(() => Roles(board));
         _fast = new Lazy<HashSet<string>>(() => Fast(board));
         _rules = board.DesignRules.Where(r => r.Enabled).OrderBy(r => r.Priority).ToList();
+        Ways = new SignalWays(board);
+        foreach (var r in _rules) if (AsksForPaths(r.Scope)) _aboutPaths.Add(r);
         _clearances = _rules.Where(r => r.Constraint is PcbRuleConstraint.Clearance).ToList();
         _padsMatter = _clearances.Any(r => Asks(r.Scope) || Asks(r.SecondScope));
         _default = (defaultClearance ?? Coord.FromMm(0.2)).ToRaw();
@@ -67,6 +77,21 @@ public sealed partial class BoardRules
             _ => false,
         };
     }
+
+    // The board's signal paths.
+    internal SignalWays Ways { get; }
+
+    private static bool AsksForPaths(PcbRuleScope s) => s switch
+    {
+        PcbRuleScope.Test t => t.Kind is PcbScopeTest.SignalPath or PcbScopeTest.SignalPathClass,
+        PcbRuleScope.Not n => AsksForPaths(n.Inner),
+        PcbRuleScope.And a => AsksForPaths(a.Left) || AsksForPaths(a.Right),
+        PcbRuleScope.Or o => AsksForPaths(o.Left) || AsksForPaths(o.Right),
+        _ => false,
+    };
+
+    // Whether a rule's lengths are those of whole signal paths, and not of nets.
+    internal bool IsAboutPaths(PcbDesignRule rule) => _aboutPaths.Contains(rule);
 
     // No two objects are to be kept farther apart than this.
     internal double LargestClearance { get; }
@@ -102,11 +127,13 @@ public sealed partial class BoardRules
                 {
                     PcbScopeTest.Net => Same(t.Name, s.Net),
                     PcbScopeTest.NetClass => In(PcbClassKind.Net, t.Name, s.Net),
-                    PcbScopeTest.DifferentialPair => Same(t.Name, PairOf(s)),
+                    PcbScopeTest.DifferentialPair => t.Name is null ? PairOf(s) is not null : Same(t.Name, PairOf(s)),
                     PcbScopeTest.DifferentialPairClass => In(PcbClassKind.DifferentialPair, t.Name, PairOf(s)),
+                    PcbScopeTest.SignalPath => s.Path is not null ? Same(t.Name, s.Path) : s.Net is not null && Ways.ByNet[s.Net].Any(w => Same(t.Name, w.Name)),
+                    PcbScopeTest.SignalPathClass => s.Path is not null ? In(PcbClassKind.SignalPath, t.Name, s.Path) : s.Net is not null && Ways.ByNet[s.Net].Any(w => In(PcbClassKind.SignalPath, t.Name, w.Name)),
                     PcbScopeTest.Component => Same(t.Name, s.Component?.Designator),
                     PcbScopeTest.ComponentClass => In(PcbClassKind.Component, t.Name, s.Component?.Designator),
-                    PcbScopeTest.Footprint => s.Component is null ? false : Same(t.Name, s.Component.Name) ? true : null,
+                    PcbScopeTest.Footprint => Same(t.Name, s.Component?.Name),
                     PcbScopeTest.AnyComponent => s.Component is not null,
                     PcbScopeTest.PadClass => In(PcbClassKind.Pad, t.Name, s.Pad),
                     PcbScopeTest.Layer => t.Layers.Count == 0 ? null : s.Kind is not (PcbScopeTest.Via or PcbScopeTest.ThroughHolePad) && t.Layers.Contains(s.Layer),
@@ -125,7 +152,14 @@ public sealed partial class BoardRules
 
     // The most important rule of a kind that surely covers something, by itself.
     internal PcbDesignRule? RuleFor<TConstraint>(Subject s) where TConstraint : PcbRuleConstraint =>
-        _rules.FirstOrDefault(rule => rule.Constraint is TConstraint && Covers(rule.Scope, s) == true);
+        RulesFor<TConstraint>(s).FirstOrDefault();
+
+    // Every rule of a kind that surely covers something, the most important first. A limit to lengths is on whole signal paths when
+    // its scope names them, and else on nets.
+    internal IEnumerable<PcbDesignRule> RulesFor<TConstraint>(Subject s) where TConstraint : PcbRuleConstraint =>
+        _rules.Where(rule => rule.Constraint is TConstraint
+            && (rule.Constraint is not (PcbRuleConstraint.Length or PcbRuleConstraint.MatchedLength) || _aboutPaths.Contains(rule) == s.Path is not null)
+            && Covers(rule.Scope, s) == true);
 
     // The most important rule of a kind that surely covers two things, one by each of its scopes.
     internal PcbDesignRule? RuleBetween<TConstraint>(Subject a, Subject b) where TConstraint : PcbRuleConstraint =>
@@ -244,8 +278,9 @@ public sealed partial class BoardRules
     public NetRole RoleOf(string net) => _roles.Value.GetValueOrDefault(net);
 
     /// <summary>
-    /// Whether a net carries something fast: one of a differential pair, one with an impedance to keep, or one that leads to such a net
-    /// through a part in its path, such as a series resistor. That is the same signal, whatever rule its own piece has.
+    /// Whether a net carries something fast: one of a differential pair, one with an impedance to keep, one a rule asks a return path for,
+    /// or one that leads to such a net through a part in its path, such as a series resistor. That is the same signal, whatever rule its
+    /// own piece has.
     /// </summary>
     /// <param name="net">The net.</param>
     /// <returns>Whether it is to be kept short, on one layer and over its reference.</returns>
@@ -253,7 +288,9 @@ public sealed partial class BoardRules
 
     private HashSet<string> Fast(IPcbDocument board)
     {
-        var fast = _nets.Where(n => RoleOf(n) is NetRole.Pair or NetRole.Controlled).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A return path asked for of every net tells none apart.
+        var fast = _nets.Where(n => RoleOf(n) is NetRole.Pair or NetRole.Controlled || RoleOf(n) == NetRole.Signal && RuleFor<PcbRuleConstraint.ReturnPath>(new Subject(PcbScopeTest.Track, n, 0)) is { Scope: not PcbRuleScope.All })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (fast.Count == 0) return fast;
         var pads = board.Pads.Where(p => p.NetName is not null).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var series = board.Components.Where(c => c.Pads.Count == 2).Select(c => (A: c.Pads[0].NetName, B: c.Pads[1].NetName)).Where(p => p.A is not null && p.B is not null && !string.Equals(p.A, p.B, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -315,7 +352,6 @@ public sealed partial class BoardRules
         var via = ViaSize(net);
         // Against a track of a net no rule singles out.
         var other = new CopperShape { Source = this, Kind = PcbScopeTest.Track, Layer = layer, Net = "" };
-        var matched = RuleFor<PcbRuleConstraint.MatchedLength>(track);
         return new NetRules(net, layer)
         {
             Role = RoleOf(net),
@@ -328,11 +364,27 @@ public sealed partial class BoardRules
             Pair = pair?.Name,
             Partner = pair is null ? null : string.Equals(pair.PositiveNetName, net, StringComparison.OrdinalIgnoreCase) ? pair.NegativeNetName : pair.PositiveNetName,
             PairGap = gap?.Gap, MaxUncoupledLength = pairRule?.MaxUncoupledLength,
-            MatchedWith = matched?.Constraint is PcbRuleConstraint.MatchedLength { BetweenNets: true }
-                ? _nets.Where(n => !string.Equals(n, net, StringComparison.OrdinalIgnoreCase) && ReferenceEquals(RuleFor<PcbRuleConstraint.MatchedLength>(new Subject(PcbScopeTest.Track, n, layer)), matched)).ToList()
-                : [],
+            MatchedWith = MatchedWith(net, layer),
+            IsChain = IsChain(net),
         };
     }
+
+    // The nets whose lengths a net's is to match, by themselves or as part of a signal path.
+    private List<string> MatchedWith(string net, int layer)
+    {
+        static bool Alike(PcbDesignRule r) => ((PcbRuleConstraint.MatchedLength)r.Constraint).BetweenNets;
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in RulesFor<PcbRuleConstraint.MatchedLength>(new Subject(PcbScopeTest.Track, net, layer)).Where(Alike))
+            result.UnionWith(_nets.Where(n => Covers(rule.Scope, new Subject(PcbScopeTest.Track, n, layer)) == true));
+        var own = Ways.ByNet[net].ToList();
+        foreach (var rule in own.SelectMany(w => RulesFor<PcbRuleConstraint.MatchedLength>(Subject.OfPath(w.Name))).Where(Alike).Distinct())
+            result.UnionWith(Ways.All.Where(w => !own.Contains(w) && Covers(rule.Scope, Subject.OfPath(w.Name)) == true).SelectMany(w => w.Nets));
+        result.Remove(net);
+        return _nets.Where(result.Contains).ToList();
+    }
+
+    // Whether a net's pads are to be joined one after another, with no branches.
+    internal bool IsChain(string net) => First<PcbRuleConstraint.Topology>(new Subject(PcbScopeTest.Track, net, 0)) is { Order: PcbTopology.DaisyChain };
 
     // The rule that sets the distance between two shapes, for a report; null when none surely does.
     internal string? ClearanceRule(CopperShape a, CopperShape b)

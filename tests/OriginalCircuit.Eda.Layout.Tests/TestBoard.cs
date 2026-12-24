@@ -212,6 +212,8 @@ internal sealed class TestBoard : IPcbDocument
     public IReadOnlyList<PcbImpedanceProfile> ImpedanceProfiles => Profiles;
     public IReadOnlyList<IPcbNet> Nets => PadList.Select(p => p.NetName).OfType<string>().Distinct().Select(n => new Net(n)).ToList();
     public IReadOnlyList<PcbClass> Classes => ClassList;
+    public List<PcbSignalPath> SignalPathList { get; } = [];
+    public IReadOnlyList<PcbSignalPath> SignalPaths => SignalPathList;
     public IReadOnlyList<IPcbDifferentialPair> DifferentialPairs => PairList;
     public sealed record Zone(string? Name, string? NetName, IReadOnlyList<int> Layers, IReadOnlyList<PcbOutlineEdge> Outline, int PourOrder) : IPcbZone;
     public List<Zone> ZoneList { get; } = [];
@@ -294,7 +296,21 @@ internal sealed class TestBoard : IPcbDocument
 
     public IPcbNet AddNet(string name) => throw new NotSupportedException();
     public IPcbDifferentialPair CreateDifferentialPair(string name, string positiveNetName, string negativeNetName) => throw new NotSupportedException();
-    public void AddClass(PcbClass pcbClass) => ClassList.Add(pcbClass);
+    public void AddClass(PcbClass pcbClass)
+    {
+        RemoveClass(pcbClass.Kind, pcbClass.Name);
+        ClassList.Add(pcbClass);
+    }
+
+    public bool RemoveClass(PcbClassKind kind, string name) => ClassList.RemoveAll(c => c.Kind == kind && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)) > 0;
+
+    public void AddSignalPath(PcbSignalPath path)
+    {
+        RemoveSignalPath(path.Name);
+        SignalPathList.Add(path);
+    }
+
+    public bool RemoveSignalPath(string name) => SignalPathList.RemoveAll(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) > 0;
     public void SetOutline(PcbOutline outline) => Outline = outline;
     public IPcbZone CreateZone(IReadOnlyList<PcbOutlineEdge> outline, int layer, string? netName = null, string? name = null, int pourOrder = 0, IPcbZone? like = null)
     {

@@ -63,6 +63,7 @@ public sealed partial class Autorouter
         public BusPlan? Bus { get; set; }
         public bool IsFast { get; init; }
         public bool Carries => Needed is not null;
+        public List<List<CopperShape>>? Chain { get; set; }         // its pads in the order they are to be joined in, one after another
     }
 
     /// <summary>Prepares to route a board.</summary>
@@ -180,6 +181,7 @@ public sealed partial class Autorouter
         var before = 0;
         foreach (var net in _nets.Values)
         {
+            net.Chain = net.Pair is null ? ChainOf(net.Net) : null;
             net.Islands = BoardConnectivity.Islands(_board, net.Net, net.Routes.SelectMany(r => r.Shapes).ToList());
             before += Math.Max(0, Open(net).Count - 1);
             if (Open(net).Count < 2)
@@ -230,7 +232,7 @@ public sealed partial class Autorouter
             _settled = led.Concat(work.Where(n => n.Pair is not null && n.IsFast)).Select(n => n.Net).ToHashSet(StringComparer.OrdinalIgnoreCase);
             Negotiate(0.33, work.Where(n => n is { Carries: true, IsFast: false, Pair: null, Bus: null }));
             _settled.UnionWith(work.Where(n => n.Carries).Select(n => n.Net));
-            Negotiate(0.35, work.Where(HasTolls));
+            Negotiate(0.35, work.Where(GoesOnGrid));
             RouteBands(work, Until(0.4), progress, relay: false);
             // What is left may fit without moving anything. If not, what is there is only given up for something better.
             Fill();
@@ -619,6 +621,11 @@ public sealed partial class Autorouter
     // Joins what can be joined of a net's pieces.
     private void Join(NetPlan net, float congestion)
     {
+        if (net.Chain is { } chain)
+        {
+            JoinChain(net, chain, congestion);
+            return;
+        }
         while (true)
         {
             var open = Open(net);

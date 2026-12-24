@@ -45,7 +45,7 @@ public sealed partial class Autorouter
         foreach (var group in groups.OrderBy(g => g.Min(n => n.Turn)).ThenBy(g => g.Average(n => n.Order)).ThenBy(g => g[0].Net, StringComparer.OrdinalIgnoreCase))
         {
             RouteBands(group, isLate, progress, relay: false);
-            var rest = group.Where(HasTolls).ToList();
+            var rest = group.Where(GoesOnGrid).ToList();
             if (rest.Count == 0) continue;
             _settled = fast.Except(rest.Select(n => n.Net), StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
             onGrid(rest);
