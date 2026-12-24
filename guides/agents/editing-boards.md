@@ -15,6 +15,8 @@ eda-layout review Board-2.PcbDoc                                # how well it is
 eda-layout draw Board-2.PcbDoc --out pictures                   # what it looks like: all of it, and each layer with its zones
 eda-layout plan Board.PcbDoc --afresh                           # where nets would run, and where there is no room
 eda-layout intent Board.PrjPcb                                  # what the schematics tell of how parts belong together
+eda-layout rules Board.PcbDoc --project Board.PrjPcb            # the design rules its schematics ask for and it lacks
+eda-layout currents Board.PrjPcb                                # what flows in its supplies, and what parts have not said they draw
 ```
 
 It ends with 0 when all is well, 1 when a board has errors, got worse, or an edit could not be done, and 2 when it was called
@@ -51,7 +53,9 @@ wrongly. `--json` gives the result as JSON. `--each 50` lists up to 50 of anythi
   number, `"top"` or `"bottom"`.
 - `{"edits": [...], "currents": {"5V": 3}, "pour": false}` also checks that 5V can carry 3 A, and leaves the zones as they are.
   `power` and `route` make its copper as wide, and its vias as large or as many, as the 3 A ask and there is room for; the check tells
-  where there was not. Give what the largest single load draws, not the sum: it is asked of the way to each part.
+  where there was not. Give what the largest single load draws, not the sum: it is asked of the way to each part. Better, let the parts
+  state what they draw (see Currents), and use this for what no part tells.
+- `"loads": {"IC5.VDD": 0.5, "J3": 2}` beside them gives what parts draw where the schematics do not state it.
 - `"layerUses": {"L2": "ground", "L3": "highSpeed", "L4": "power"}` beside them says what layers are for: `signal`, `highSpeed`,
   `ground` or `power`. Left out, it is read from the layers' names and what fills them.
 
@@ -63,7 +67,7 @@ wrongly. `--json` gives the result as JSON. `--each 50` lists up to 50 of anythi
 | Copper by hand | `track`, `via`, `moveVia`, `delete`, `unroute`, `deadEnds` |
 | Copper worked out | `power`, `route`, `bus`, `repair`, `fanOut`, `stitch`, `fence`, `round`, `returnVias`, `tune`, `finish` |
 | Zones | `zone`, `changeZone`, `deleteZone`, `pour` |
-| Nets and rules | `padNet`, `rule`, `addRule`, `removeRule` |
+| Nets and rules | `padNet`, `rules`, `rule`, `addRule`, `removeRule` |
 
 Changing a part's footprint needs a library and is not among them.
 
@@ -73,9 +77,10 @@ To lay a board out from its schematics, give the project, and let each step find
 
 ```json
 {
-  "currents": { "VBATT": 6, "3V3": 1.5 },
+  "loads": { "IC1.VDD": 0.8, "J4": 6 },
   "layerUses": { "L2": "ground", "L5": "ground" },
   "edits": [
+    { "do": "rules", "volts": { "VBATT": 50 } },
     { "do": "place" },
     { "do": "power" },
     { "do": "route", "seconds": 300, "finish": true },
@@ -89,6 +94,7 @@ eda-layout review Board-2.PcbDoc
 eda-layout draw Board-2.PcbDoc --out pictures
 ```
 
+- **`rules`** comes first, as all that follows goes by the design rules (see Design rules).
 - **`place`** comes before routing. The schematics tell which capacitor is for which pin, and what makes up a converter; the small parts
   that stand far from their pins go to them, and others are nudged, turned or swapped where the routing planned for the whole board gets
   shorter by it. A locked part stays, and so do connectors, buttons and test points unless named. Lock what has to be where it is.
@@ -111,15 +117,57 @@ eda-layout draw Board-2.PcbDoc --out usb.png --area 8,6,26,20 --net "USB_*" --pr
 `--area` is in the same millimetres as an edit's places, and the picture has them along its edges. `--net` dims all other nets, `--problems`
 marks what `check` finds.
 
-The tool does not know voltages: a net of the mains, or any other that has to stay well away from the rest, needs a clearance rule of its
-own (`addRule`) before it is routed. Nor does it know impedances other than by the board's profiles, or whether an antenna, a filter or a
-coupler still does what it was drawn for.
+A net of the mains, or any other that has to stay away from the rest for people's safety, needs a clearance rule of its own (`addRule`), given
+by a person, before it is routed. Nor does the tool know whether an antenna, a filter or a coupler still does what it was drawn for.
 
 `review` tells of pairs that part, vias that could be spared, fast tracks without copper beneath, layer changes without a ground via,
 groups spread over many layers, supply areas cut by tracks, and places where a supply is much narrower than elsewhere.
 
 `plan` takes seconds where routing takes minutes. Where it says that more tracks want through than fit, move parts there or give the board
 more layers; no router will do it.
+
+## Design rules
+
+`rules` reads from the schematics what the board has to keep, and gives it to the board as design rules, so that the router, `check` and the
+board's own program all hold it to the same. Look first, then make them the first edit of a list:
+
+```
+eda-layout rules Board.PcbDoc --project Board.PrjPcb --volts VBATT=50 --parts J5=USB3,IC2=none
+```
+```json
+[{ "do": "rules", "volts": { "VBATT": 50 }, "parts": { "J5": "USB3", "IC2": "none" } }]
+```
+
+- **Voltages** come from voltage directives on nets and from names such as `3V3`. Nets above 30 V get the clearances of IPC-2221 where the board
+  keeps less. Give the ones it asks about: with `volts`, or better, by a directive in the schematic, where they stay.
+- **Interfaces** (DDR, HDMI, USB, Ethernet, PCIe, MIPI, LVDS, SD and others) are told by the names of pins. They get their pairs, impedances,
+  matched and greatest lengths, layers and return paths. `parts` says what a part's pins do not.
+- **"To settle"** lists what a person has to answer: a voltage that is not told, a rule of the board that asks something else than the
+  interface, a net its group's rule leaves out, a pair that is crossed. Pass these on; do not guess them.
+- Every limit says where it is from. Where that is "general practice", or a guide for another chip, look into the guide of the chip that is
+  there and give its figures with `library`: `[{"name": "DDR3", "limits": {"single": {"ohms": 45, "from": "the guide"}}}]`.
+- Rules the board has stay as they are. On a board that is routed already, new rules can find much that was not looked at before: that is
+  not worse copper.
+
+## Currents
+
+```
+eda-layout currents Board.PrjPcb                                          # what is known, and what is not told
+eda-layout currents Board.PrjPcb --loads IC5.VDD=0.5,J3=2 --volts VIN=12  # trying figures
+eda-layout check Board.PcbDoc --project Board.PrjPcb                      # whether the copper can carry it
+```
+
+A current is stated on the part that draws it, never on a net, as each branch only needs copper for what is behind it. In the schematic, or in
+the library, give the part a parameter: `Current` = `250mA` when it has one supply, or `Current VDDIO` = `80mA` with the name of the pin or the
+net. What regulators and ferrites carry follows from that. At a regulator, `Current 3V3` = `2A` says what the supply is made for. At a
+motor's connector `Current` is that of a phase.
+
+- What parts have not stated is listed under "To settle". Take it from their data sheets, the largest there is in this use, or ask; a figure that is
+  guessed has to be said to be one.
+- With `--project`, `try` and `apply` go by the same: `power`, `fanOut` and `route` make each branch as wide as its share asks, and the check tells
+  where one is too narrow: "3V3 is to bring 2 A from L4 to IC7, and 1.4 A go through a neck 0.4 mm wide".
+- Capacities are by IPC-2221 for a rise of 10 K, which is cautious for inner layers. The way back through ground is not looked at: see to that
+  yourself where currents are large.
 
 ## What an edit tells
 

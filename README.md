@@ -13,6 +13,8 @@ eda-layout check Board.PcbDoc                                   what is wrong wi
 eda-layout try Board.PcbDoc edits.json                          what a list of edits would do
 eda-layout apply Board.PcbDoc edits.json --out Board-2.PcbDoc   does it, and saves the board if nothing is worse
 eda-layout draw Board-2.PcbDoc --out pictures                   draws it, layer by layer
+eda-layout rules Board.PcbDoc --project Board.PrjPcb            the design rules its schematics ask for and it lacks
+eda-layout currents Board.PrjPcb                                what flows in its supplies, by what each part draws
 ```
 
 [Checking and editing a board from the command line](guides/agents/editing-boards.md) tells how, for people and for agents. The tool
@@ -125,10 +127,65 @@ Autorouter.RouteAndPour(board, pour, new RoutingOptions { Areas = power.KeepOff 
 - **`PlacementPlan`** brings small parts to the pins they are for, and nudges, turns or swaps others where the plan of the whole board's
   routing gets shorter by it. Parts that are `Locked` stay, and so do connectors, buttons and test points unless `MayMove` says otherwise.
 - **`PowerPlan`** makes areas instead of tracks for what carries current: whole layers of ground, supplies dividing the layers given to
-  them, the loops of converters close round their parts, and ground over what is left of the outer layers. `Gaps` tells which pads an
+  them, the loops of converters close round their parts, a motor drive's supply on to where the battery is, and ground over what is left of
+  the outer layers. `Gaps` tells which pads an
   area could not reach.
 - **`BoardPlan`** is the plan the router begins with, to be had by itself in seconds: `TightSpots` are the places where more tracks
   want through than fit.
+
+### Design rules
+
+What a design asks of its board belongs in the board's design rules, where the router, the checks here and the design rule check of the
+board's own program all go by the same. `RulePlan` works them out:
+
+```csharp
+var plan = RulePlan.Make(board, intent, new RulePlanOptions { Volts = new Dictionary<string, double> { ["VBATT"] = 50 } });
+Console.WriteLine(plan.ToText());      // the interfaces found, the rules to add, what is to be settled by someone
+plan.Apply(board);                     // classes, pairs, signal paths and rules; nothing is on the board until now
+```
+
+- **Voltages.** A net's is what a voltage directive on it says, or its name (`3V3`, `+12V`). What is behind a fuse or an inductor has the same,
+  what a converter switches goes up to its supply. Nets above 30 V that the board's clearances give too little room get classes and
+  clearance rules by table 6-1 of IPC-2221: under solder mask, between bare pads and inside. The figures are from published copies of the
+  table, the larger where its editions differ. They keep a board working; the distances that keep people safe from mains are for a
+  safety standard, and for a person, to say.
+- **Interfaces.** DDR3, DDR4, LPDDR4, HyperBus, QSPI, RGMII, SGMII, Ethernet, USB 2 and 3, HDMI, DisplayPort, PCI Express, SATA, MIPI
+  D-PHY, JESD204, LVDS, ULPI, SD, parallel video and RF lines are told by the names of the pins they join, through resistors and
+  capacitors in series. Each gets its differential pairs, impedance, matched lengths, greatest length, routing layers and return path, and signal
+  paths where parts are in the way. `PartInterfaces` says what a part's pins do not: `["J5"] = "USB3"`, or `"none"`.
+- **Who says so.** Every limit names its source, in the rule's comment too: a chip maker's guide where one is known here, general practice
+  where not. The guide of your own chip goes before either. `InterfaceLibrary.Read(json, InterfaceLibrary.Default)` takes your limits, or
+  whole interfaces, in the form of [Interfaces.json](src/OriginalCircuit.Eda.Layout/Interfaces.json).
+- **Widths.** An impedance profile of the board gives them where one fits. Otherwise they are worked out from the stackup by
+  `StaticFieldSolver`, an electrostatic solver good to a few per cent that leaves out ground beside the track. `Solver` takes another
+  one, by the interface `IImpedanceSolver`. Have the board's maker confirm the final widths.
+- **What is there stays.** A rule of the board stands, and one that asks something else than the interface does is told of. Making the plan
+  again on a board that has the rules adds nothing. `Replace` renews those made here before.
+
+### Currents
+
+A current belongs to what draws it, not to a net: a 5 V rail of 3 A with six regulators on it needs 3 A of copper nowhere but where it
+comes in. So each part states what it draws, by a parameter in the schematic or in its library:
+
+| Parameter | On | Says |
+|-----------|----|------|
+| `Current` = `250mA` | a part with one supply | what it draws |
+| `Current VDDIO` = `80mA` | any part | what it draws by that pin, or from the net of that name |
+| `Current 3V3` = `2A` | the regulator that makes 3V3 | what the supply is made for, where its parts do not state all |
+| `Current` = `20A` | a motor's connector | the current of a phase, which the half bridges take from the supply by turns |
+| `Efficiency` = `92%` | a switching regulator | how much of what it takes it gives; 85 % when it does not say |
+
+```csharp
+var tree = PowerTree.Read(intent, new PowerTreeOptions { Loads = new Dictionary<string, double> { ["IC5.VDD"] = 0.5 } });
+Console.WriteLine(tree.ToText());      // each supply: what it comes from, what takes how much, and who has not said
+var supplies = tree.On(board);         // the same by the board's nets: for the router, the power plan and the report
+```
+
+- What regulators, ferrites, fuses and inductors carry is worked out back to front, through one supply after another, and held against the
+  rating in their library entry. Where a part states nothing, a supply current in its library entry counts.
+- `Supplies` in the options of `Autorouter`, `FanOut` and `PowerPlan` makes each branch as wide, and its vias as many, as what is behind it
+  asks. In `ReportOptions` it has `BoardReport` check that all parts can be fed at once. `BoardEdits` does all this when it is given the intent.
+- What nobody has stated is listed, not guessed. The way back through ground is not followed.
 
 ## High frequencies
 
@@ -137,8 +194,8 @@ CornerRounding.Plan(board, ["RF_IN"]).Apply(board);                             
 new ViaStitcher(board).Fence(["RF_IN"], "GND", new FenceOptions { Frequency = 10 }).Apply(board);   // ground vias along both sides
 ```
 
-There is no field solver here. Impedances are those of the board's profiles, delays come from its stackup, and nothing is known of coupling: check
-memory buses and microwave structures with a tool that does.
+The solver here is for the width of an even track over whole copper. Delays come from the board's profiles or its stackup, and nothing is known of
+coupling between nets, of vias or of losses: check memory buses and microwave structures with a tool that does.
 
 ## Lists of edits
 
@@ -177,7 +234,8 @@ var open = BoardConnectivity.Find(board).Where(net => net.Value.Count > 1);   //
 ```
 
 `RuleCheck.Run(board)` holds widths, routing layers, via and hole sizes, annular rings, distances between holes and to the board's edge
-against their rules.
+against their rules, and finds pads on a branch where a topology rule wants a daisy chain, and tracks without whole copper for their return
+current where a return path rule asks for it.
 
 `BoardRules` answers what the rules say about one net, in one object:
 
@@ -249,6 +307,8 @@ foreach (var f in lengths.Check()) Console.WriteLine(f.Message);
 `Check` holds the board against its length, matched length and differential pair rules, by length or by delay as each rule asks. Delays come from the board's impedance profiles; where a net has none they are estimated from the stackup and marked `IsDelayEstimated`. A net between two pads is measured from pad centre to pad centre. `Length` and `Delay` leave vias out, as programs that match lengths do; `ViaDelay` and `PhysicalDelay` have them in, and `DeadEnds` is what leads nowhere.
 
 `lengths.Between(from, to)` measures from pad to pad along the copper, and through parts in series, such as the resistor between two chips.
+`lengths.SignalPath(name)` does so for a signal path of the board (an xSignal, in Altium). Rules whose scope names signal paths are checked, and
+tuned for, on the whole of each path.
 
 ### Vias, currents and zones
 
@@ -266,6 +326,8 @@ foreach (var z in ZoneCheck.FindSplits(board)) Console.WriteLine(z.Description);
 ```
 
 - A via is placed only where it keeps every rule and joins copper of its net on two layers or more.
+- `CurrentCheck.Run` asks the whole current of the way to each part. `CurrentCheck.Supply` takes a net's currents from a `PowerTree` instead,
+  and asks of each branch only what is behind it.
 - `CurrentCheck` counts tracks, vias and pours side by side together, and finds the narrowest place on the way. Capacities are by
   IPC-2221, for a rise of 10 K unless told otherwise. It says what the copper can carry, not how the current divides.
 
