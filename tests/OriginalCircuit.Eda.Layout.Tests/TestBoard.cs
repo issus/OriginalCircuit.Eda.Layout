@@ -149,10 +149,10 @@ internal sealed class TestBoard : IPcbDocument
     }
 
     // A pad of a component, given from its reference point.
-    public Pad AddPad(Part part, string net, double x, double y, double width = 1, double height = 1, double hole = 0)
+    public Pad AddPad(Part part, string net, double x, double y, double width = 1, double height = 1, double hole = 0, bool plated = true)
     {
         var at = part.At(x, y);
-        var pad = AddPad(net, at.X.ToMm(), at.Y.ToMm(), width, height, hole > 0 ? All : 1, hole);
+        var pad = AddPad(net, at.X.ToMm(), at.Y.ToMm(), width, height, hole > 0 ? All : 1, hole, plated);
         pad.Designator = (part.Pads.Count + 1).ToString();
         part.Add(pad);
         return pad;

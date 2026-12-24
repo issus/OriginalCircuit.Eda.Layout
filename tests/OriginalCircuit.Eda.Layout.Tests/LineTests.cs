@@ -119,6 +119,61 @@ public class LineTests
     }
 
     [Fact]
+    public void A_pair_is_fenced_as_one_line()
+    {
+        var b = Grounded((5, 10), (35, 10));
+        b.AddPad("RN", 5, 10.6, 0.3, 0.3);
+        b.CreateTrack(P(5, 10.5), P(35, 10.5), Mm(0.3), 1, "RN");
+        b.PairList.Add(new Pair("RF", "RF", "RN"));
+        var result = new ViaStitcher(b).Fence(["RF", "RN"], "GND", new FenceOptions { Pitch = Mm(1), Gap = Mm(0.4) });
+        Assert.Empty(result.Gaps);
+        var off = 0.15 + 0.4 + result.Vias[0].Diameter.ToMm() / 2;
+        // One row below the one net and one above the other, and none in between.
+        Assert.Equal([Math.Round(10 - off, 2), Math.Round(10.5 + off, 2)], result.Vias.Select(v => Math.Round(v.Location.Y.ToMm(), 2)).Distinct().Order());
+        Assert.InRange(result.Vias.Count, 60, 64);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_fence_leaves_a_supply_its_area(bool cut)
+    {
+        var b = new TestBoard(40, 40, 4);
+        b.AddPad("RF", 5, 10, 0.5, 0.5);
+        b.AddPad("RF", 35, 10, 0.5, 0.5);
+        b.CreateTrack(P(5, 10), P(35, 10), Mm(0.3), 1, "RF");
+        for (var i = 0; i < 3; i++) b.AddPad("GND", 3 + i * 3, 36, 1, 1, All, 0.5);
+        for (var i = 0; i < 3; i++) b.AddPad("5V", 18 + i, 36, 1, 1, All, 0.5);
+        b.AddZone("GND", 2, Box(1, 1, 39, 39));
+        b.AddZone("GND", 4, Box(1, 1, 39, 39));
+        b.AddZone("5V", 3, Box(16, 5, 24, 37));
+        var result = new ViaStitcher(b).Fence(["RF"], "GND", new FenceOptions { Pitch = Mm(0.7), Gap = Mm(0.4), CutSupplies = cut });
+        // On each side, what the holes for its vias leave of the 8 mm the supply is wide: 0.5 mm vias with 0.15 round them.
+        foreach (var side in result.Vias.Where(v => v.Location.X.ToMm() is > 16 and < 24).GroupBy(v => v.Location.Y.ToRaw()))
+        {
+            var left = 8 - side.Count() * 0.8;
+            if (cut) Assert.True(left < 1);
+            else Assert.InRange(left, 4, 6);
+        }
+        Assert.Equal(cut, result.Gaps.Count == 0);
+        Assert.All(result.Gaps, g => Assert.Contains("5V's area on L3", g.Reason));
+    }
+
+    [Fact]
+    public void No_via_goes_into_a_cutout_of_the_pours()
+    {
+        var b = Grounded((5, 10), (35, 10));
+        b.KeepoutList.Add(new Keepout([P(18, 8), P(22, 8), P(22, 12), P(18, 12)], [1], BlocksTracks: false, BlocksVias: false));
+        var result = new ViaStitcher(b).Fence(["RF"], "GND", new FenceOptions { Pitch = Mm(1), Gap = Mm(0.4) });
+        Assert.DoesNotContain(result.Vias, v => v.Location.X.ToMm() is > 17.8 and < 22.2);
+        Assert.Equal(2, result.Gaps.Count);
+        Assert.All(result.Gaps, g => Assert.Contains("cutout of the pours on L1", g.Reason));
+        var stitched = new ViaStitcher(b).Stitch([P(16, 14), P(24, 14), P(24, 6), P(16, 6)], "GND", new StitchOptions { Pitch = Mm(1) });
+        Assert.NotEmpty(stitched.Vias);
+        Assert.DoesNotContain(stitched.Vias, v => v.Location.X.ToMm() is > 17.8 and < 22.2 && v.Location.Y.ToMm() is > 7.8 and < 12.2);
+    }
+
+    [Fact]
     public void A_gap_in_the_fence_is_told()
     {
         var b = Grounded((5, 10), (35, 10));

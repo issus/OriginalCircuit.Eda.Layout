@@ -18,6 +18,12 @@ public sealed record FenceOptions
 
     /// <summary>The vias' sizes; null for those of the ground's rule.</summary>
     public StitchOptions? Vias { get; init; }
+
+    /// <summary>
+    /// Whether the vias may stand in the poured areas of supplies as closely as beside them. Otherwise at least half of such an area is left
+    /// between the holes they make in it, as a row of them would cut it through.
+    /// </summary>
+    public bool CutSupplies { get; init; }
 }
 
 /// <summary>A stretch beside a line with no via for longer than the pitch.</summary>
@@ -44,7 +50,8 @@ public sealed partial class ViaStitcher
 {
     /// <summary>
     /// Sets a row of ground vias along both sides of nets' tracks and arcs, so that what they carry stays between them. They
-    /// join ground copper on the layers round the line, so there is to be some on both sides of it, or a zone to be poured.
+    /// join ground copper on the layers round the line, so there is to be some on both sides of it, or a zone to be poured. The two
+    /// nets of a differential pair are fenced as one line, on the outside, when both are asked for.
     /// </summary>
     /// <param name="nets">The nets to fence in.</param>
     /// <param name="ground">The vias' net; null for the ground with the most pads.</param>
@@ -66,9 +73,20 @@ public sealed partial class ViaStitcher
 
         var vias = new List<RoutedVia>();
         var gaps = new List<FenceGap>();
-        foreach (var net in nets.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+        var fenced = nets.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var mates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in _board.Board.DifferentialPairs.Where(p => fenced.Contains(p.PositiveNetName) && fenced.Contains(p.NegativeNetName)))
+            (mates[pair.PositiveNetName], mates[pair.NegativeNetName]) = (pair.NegativeNetName, pair.PositiveNetName);
+        // The areas of supplies, poured or to be poured, and how much of each a via takes.
+        var supplies = options.CutSupplies ? [] : _board.Shapes.Where(s => s is { Kind: PcbScopeTest.Zone, Net: not null }).SelectMany(s => s.Areas.Select(a => (s.Layer, Net: s.Net!, Area: a))).Concat(_zones)
+            .Where(z => _board.Rules.RoleOf(z.Net) == NetRole.Power && !Same(z.Net, ground)).Select(z => (z.Layer, z.Net, z.Area, Hole: diameter.ToRaw() / 2.0 + _board.Rules.Clearance(
+                new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = z.Layer, Net = ground }, new CopperShape { Source = z.Area, Kind = PcbScopeTest.Zone, Layer = z.Layer, Net = z.Net }))).ToList();
+        foreach (var net in fenced.Order(StringComparer.OrdinalIgnoreCase))
         {
-            var pieces = _board.ByNet[net].Where(s => s.Source is IPcbTrack or IPcbArc).SelectMany(s => s.Lines.Select(l => (l.A, l.B, s.Radius, s.Layer, Shape: s))).Where(l => NetGraph.Length(l.A, l.B) > 1).ToList();
+            List<(Pt A, Pt B, double Radius, int Layer, CopperShape Shape)> PiecesOf(string name) =>
+                _board.ByNet[name].Where(s => s.Source is IPcbTrack or IPcbArc).SelectMany(s => s.Lines.Select(l => (l.A, l.B, s.Radius, s.Layer, Shape: s))).Where(l => NetGraph.Length(l.A, l.B) > 1).ToList();
+            var pieces = PiecesOf(net);
+            var other = mates.TryGetValue(net, out var mate) ? PiecesOf(mate) : [];
             foreach (var layer in pieces.GroupBy(p => p.Layer).OrderBy(g => g.Key))
                 foreach (var line in Lines(layer.Select(p => (p.A, p.B)).ToList()))
                 {
@@ -76,20 +94,44 @@ public sealed partial class ViaStitcher
                     var via = new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = layer.Key, Net = ground, Lines = [(default, default)], Radius = diameter.ToRaw() / 2.0 };
                     var gap = Math.Max(options.Gap?.ToRaw() ?? 2 * half, _board.Rules.Clearance(layer.First().Shape, via));
                     var off = half + gap + diameter.ToRaw() / 2.0;
-                    foreach (var side in new[] { 1, -1 }) Row(net, layer.Select(p => (p.A, p.B)).ToList(), Beside(line, off * side), off);
+                    var beside = other.Where(p => p.Layer == layer.Key).Select(p => (p.A, p.B)).ToList();
+                    foreach (var side in new[] { 1, -1 })
+                        if (Beside(line, off * side) is var row)
+                            foreach (var (from, to) in Outside(row, beside, off)) Row(net, layer.Select(p => (p.A, p.B)).ToList(), row, off, from, to);
                 }
         }
         return new FenceResult(vias, Coord.FromRaw((int)Math.Round(pitch)), gaps.OrderByDescending(g => g.Length.ToRaw()).ToList());
 
-        void Row(string net, List<(Pt A, Pt B)> line, List<Pt> row, double off)
+        // The stretches of a row that are not on the inside of a pair, where the other of the two is nearer than the row is to be.
+        List<(double From, double To)> Outside(List<Pt> row, List<(Pt A, Pt B)> beside, double off)
         {
             var length = row.Zip(row.Skip(1)).Sum(s => NetGraph.Length(s.First, s.Second));
+            if (beside.Count == 0) return [(0, length)];
+            var found = new List<(double, double)>();
+            var step = Math.Max(pitch / 8, 1);
+            double? from = null;
+            for (double at = 0; ; at = Math.Min(length, at + step))
+            {
+                var p = Along(row, at);
+                var isOut = !beside.Any(l => NetGraph.Length(CopperShape.Closest(p, l.A, l.B), p) < off - 0.01 * LayoutBoard.Millimetre);
+                if (isOut) from ??= at;
+                if (from is { } start && (!isOut || at >= length))
+                {
+                    found.Add((start, isOut ? at : at - step));
+                    from = null;
+                }
+                if (at >= length) return found;
+            }
+        }
+
+        void Row(string net, List<(Pt A, Pt B)> line, List<Pt> row, double off, double start, double length)
+        {
             var step = pitch / 8;
-            double last = 0;
+            var last = start;
             string? why = null;
             Pt? before = null;
             // As far on as the pitch allows; where that place will not do, back towards the last one; failing that, the first beyond.
-            for (double at = 0; at <= length;)
+            for (var at = start; at <= length;)
             {
                 double? found = null;
                 foreach (var d in before is null ? [0.0] : Enumerable.Range(0, 8).Select(k => pitch - k * step))
@@ -117,6 +159,15 @@ public sealed partial class ViaStitcher
                 if (line.Any(l => NetGraph.Length(CopperShape.Closest(p, l.A, l.B), p) < off - 0.01 * LayoutBoard.Millimetre)) { why ??= "The line itself is too near there."; return false; }
                 // One of a row on the other side, or of another line's, does for both.
                 if (Refusal(p.ToCoordPoint(), diameter, hole, ground!, false, null) is { } reason) { why ??= reason; return false; }
+                foreach (var (layer, supply, area, reach) in supplies)
+                {
+                    if (!area.Contains(p)) continue;
+                    // As much is to be left on either side of the hole as it takes.
+                    var spot = new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = layer, Lines = [(p, p)], Radius = reach }.Measure();
+                    if (area.GapToEdges(spot, 2 * reach).Gap >= 2 * reach && !vias.Any(v => Pt.Of(v.Location) is var o && area.Contains(o) && NetGraph.Length(o, p) < 4 * reach)) continue;
+                    why ??= $"It would cut up {supply}'s area on {_board.LayerName(layer)}.";
+                    return false;
+                }
                 return true;
             }
         }

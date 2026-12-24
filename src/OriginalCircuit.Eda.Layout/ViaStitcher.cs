@@ -26,7 +26,11 @@ public sealed record StitchOptions
 /// <summary>A place a via was tried and could not be.</summary>
 /// <param name="Location">The place.</param>
 /// <param name="Reason">Why.</param>
-public sealed record RefusedVia(CoordPoint Location, string Reason);
+public sealed record RefusedVia(CoordPoint Location, string Reason)
+{
+    /// <summary>Whether there is room, but too little copper of the net for a via to join: it has to be poured or routed first.</summary>
+    public bool LacksCopper { get; init; }
+}
 
 /// <summary>The vias to add. Nothing is on the board until <see cref="Apply"/>.</summary>
 /// <param name="Vias">The vias.</param>
@@ -118,7 +122,7 @@ public sealed partial class ViaStitcher
             foreach (var p in places.OrderBy(p => Math.Round(NetGraph.Length(p, middle))).ThenBy(p => p.Y).ThenBy(p => p.X))
             {
                 if (good.Count >= (options?.Count ?? int.MaxValue)) break;
-                if (Refusal(p.ToCoordPoint(), diameter, hole, net, options?.TouchPads == true, within) is { } reason) bad.Add(new RefusedVia(p.ToCoordPoint(), reason));
+                if (Refusal(p.ToCoordPoint(), diameter, hole, net, options?.TouchPads == true, within) is { } reason) bad.Add(new RefusedVia(p.ToCoordPoint(), reason) { LacksCopper = LacksCopper(reason) });
                 else good.Add(p);
             }
             if (first || good.Count > best.Good.Count || good.Count > 0 && good.Count == best.Good.Count && bad.Count < best.Bad.Count) best = (good, bad);
@@ -140,6 +144,13 @@ public sealed partial class ViaStitcher
         if (_probe.Via(at, diameter, hole, net) is { Count: > 0 } hits)
             return hits[0] is { Gap: var gap, Required: var required, Description: var what } && required > Coord.Zero
                 ? $"It would be {gap.ToMm():0.###} mm from {what}, not {required.ToMm():0.###}." : $"It would be in {hits[0].Description}.";
+        // What was cut out of the pours of any layer, such as round a line's end, is to stay without copper.
+        if (within is null)
+            foreach (var (keepout, area) in _board.Keepouts.Where(k => k.Keepout is { BlocksPours: true, BlocksVias: false }))
+            {
+                var spot = new CopperShape { Source = this, Kind = PcbScopeTest.Via, Layer = keepout.Layers.FirstOrDefault(), Lines = [(Pt.Of(at), Pt.Of(at))], Radius = diameter.ToRaw() / 2.0 }.Measure();
+                if (area.Contains(Pt.Of(at)) || area.GapToEdges(spot, 0).Gap < -2) return $"It would be in a cutout of the pours{(keepout.Layers.Count == 1 ? " on " + _board.LayerName(keepout.Layers[0]) : "")}.";
+            }
         var layers = 0;
         foreach (var layer in _board.Copper)
         {
@@ -153,8 +164,11 @@ public sealed partial class ViaStitcher
             }
             if (joins) layers++;
         }
-        return layers switch { 0 => $"There is no copper of {net} here to join.", 1 => $"There is copper of {net} on one layer only here, so it would join nothing.", _ => null };
+        return layers switch { 0 => $"{NoCopper} {net} here to join.", 1 => $"{LittleCopper} {net} on one layer only here, so it would join nothing.", _ => null };
     }
+
+    private const string NoCopper = "There is no copper of", LittleCopper = "There is copper of";
+    private static bool LacksCopper(string reason) => reason.StartsWith(NoCopper, StringComparison.Ordinal) || reason.StartsWith(LittleCopper, StringComparison.Ordinal);
 
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
