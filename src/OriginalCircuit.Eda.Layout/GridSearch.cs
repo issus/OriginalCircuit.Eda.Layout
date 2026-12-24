@@ -34,11 +34,13 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
     public int Height { get; private set; }
     public int[] Layers { get; private set; } = [];
     public int Explored { get; private set; }
+    private bool _ran;                             // whether there has been a search in this window
     public bool LeftWindow { get; private set; }   // whether the last search wanted to go on past the window's edge
 
     public void Begin(int x0, int y0, int x1, int y1, int[] layers, float[][] history, float[]?[] tolls, float[]? narrow = null)
     {
         _narrow = narrow ?? [];
+        (_ran, Explored, LeftWindow) = (false, 0, false);
         (X0, Y0) = (Math.Clamp(x0, 0, gridWidth - 1), Math.Clamp(y0, 0, gridHeight - 1));
         (Width, Height) = (Math.Clamp(x1, 0, gridWidth - 1) - X0 + 1, Math.Clamp(y1, 0, gridHeight - 1) - Y0 + 1);
         Layers = layers;
@@ -221,12 +223,13 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
 
     // Finds the cheapest way from the starts to a goal, or -1. A node past the last layer's is a via that ends the way, on a
     // plane or zone. Lengths and costs are in millimetres; congestion is what a millimetre over a soft obstacle costs extra.
-    public int Run(IEnumerable<(int Node, float Cost)> starts, float viaCost, float inPadCost, float congestion, float[] across, float[] along, CancellationToken ct, Steering? steer = null)
+    public int Run(IEnumerable<(int Node, float Cost)> starts, float viaCost, float inPadCost, float congestion, float[] across, float[] along, float[] askew, CancellationToken ct, Steering? steer = null)
     {
         var layers = Layers.Length;
         var nodes = _cells * layers;
         var total = nodes + _cells + 1;   // the last is where steered ways end
         var (finish, arrived) = (total - 1, -1);
+        _ran = true;
         if (_g.Length < total)
         {
             _g = new float[total + total / 4];
@@ -318,7 +321,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
                 var length = (d & 1) == 0 ? step : step * 1.41421f;
                 var place = ((Y0 + ny) >> 1) * historyWidth + ((X0 + nx) >> 1);
                 var past = history[place] + (toll is null ? 0 : toll[place]);
-                var cost = g + length * ((d & 1) != 0 ? 1.05f : (d & 3) == 0 ? across[slot] : along[slot]) * (1 + past) + bend;
+                var cost = g + length * ((d & 1) != 0 ? askew[slot] : (d & 3) == 0 ? across[slot] : along[slot]) * (1 + past) + bend;
                 if ((_soft[at] & bit) != 0) cost += congestion * length;
                 if (narrow > 0 && (_tight[at] & bit) != 0) cost += narrow * length;
                 if (cost >= _g[next]) continue;
@@ -460,6 +463,7 @@ internal sealed class GridSearch(double pitch, Pt origin, int gridWidth, int gri
         var x1 = Math.Min(Width - 1, (int)Math.Floor((s.MaxX + distance - origin.X) / pitch) - X0);
         var y1 = Math.Min(Height - 1, (int)Math.Floor((s.MaxY + distance - origin.Y) / pitch) - Y0);
         var n = 0;
+        if (!_ran) return 0;
         for (var y = y0; y <= y1; y++)
             for (var x = x0; x <= x1; x++)
                 if (_done[slot * _cells + y * Width + x] != 0) n++;

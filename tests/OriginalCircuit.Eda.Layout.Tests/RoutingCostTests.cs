@@ -53,6 +53,69 @@ public class RoutingCostTests
         Assert.Empty(bottom.Vias);
     }
 
+    // Pads on the top, and a layer within the board to run on.
+    [Theory]
+    [InlineData(ViaInPad.Never)]
+    [InlineData(ViaInPad.LastResort)]
+    [InlineData(ViaInPad.Freely)]
+    public void A_net_on_an_inner_layer_is_led_down_from_its_pads(ViaInPad vias)
+    {
+        var b = new TestBoard(40, 30, 4);
+        for (var i = 0; i < 4; i++)
+        {
+            b.AddPad($"D{i}", 5, 10 + i, 0.5, 0.5);
+            b.AddPad($"D{i}", 35, 10 + i, 0.5, 0.5);
+        }
+        var r = new Autorouter(b, new RoutingOptions { Layers = [3], ViaInPad = vias }).Route();
+        Assert.Empty(r.Failures);
+        r.Apply(b);
+        Assert.Empty(ClearanceCheck.Run(b));
+        Assert.All(BoardConnectivity.Find(b), n => Assert.Single(n.Value));
+        Assert.Equal(8, r.Vias.Count);
+        Assert.All(r.Tracks, t => Assert.Contains(t.Layer, (int[])[1, 3]));
+        double On(int layer) => r.Tracks.Where(t => t.Layer == layer).Sum(t => NetGraph.Length(Pt.Of(t.Start), Pt.Of(t.End)) / LayoutBoard.Millimetre);
+        Assert.InRange(On(1), 0, 8 * 1.5);
+        Assert.InRange(On(3), 100, 130);
+    }
+
+    [Fact]
+    public void A_bus_and_a_pair_go_down_to_the_layer_they_are_to_be_on()
+    {
+        var b = new TestBoard(40, 30, 4);
+        foreach (var (net, y) in new[] { ("D0", 10.0), ("D1", 11), ("D2", 12), ("P", 20), ("N", 20.5) })
+        {
+            b.AddPad(net, 5, y, 0.5, 0.25);
+            b.AddPad(net, 35, y, 0.5, 0.25);
+        }
+        b.PairList.Add(new Pair("X", "P", "N"));
+        b.Rules.Add(new PcbDesignRule("Pairs", new PcbRuleConstraint.PairGap(new PcbValueRange(Mm(0.15), Mm(0.2), Mm(0.3))), new PcbRuleScope.All()));
+        var r = new Autorouter(b, new RoutingOptions { Buses = [new RoutingBus(["D0", "D1", "D2"]) { Layers = [2] }], ForNet = n => n is "P" or "N" ? new NetRouting { Layers = [3] } : null }).Route();
+        Assert.Empty(r.Failures);
+        r.Apply(b);
+        Assert.Empty(ClearanceCheck.Run(b));
+        Assert.All(r.Tracks.Where(t => NetGraph.Length(Pt.Of(t.Start), Pt.Of(t.End)) > 5 * LayoutBoard.Millimetre), t => Assert.Equal(t.NetName[0] == 'D' ? 2 : 3, t.Layer));
+    }
+
+    // Rules that allow the inner layer only: no track may leave the pads, and that is what is to be told.
+    [Fact]
+    public void Pads_on_a_layer_their_net_may_not_use_are_told_of()
+    {
+        var b = new TestBoard(40, 30, 4);
+        b.AddPad("A", 5, 10);
+        b.AddPad("A", 35, 10);
+        b.AddPad("B", 5, 20);
+        b.AddPad("B", 35, 20);
+        b.Rules.Add(new PcbDesignRule("Inner", new PcbRuleConstraint.RoutingLayers([3]), new PcbRuleScope.Test(PcbScopeTest.Net, "A")));
+        var r = new Autorouter(b, new RoutingOptions()).Route();
+        var failure = Assert.Single(r.Failures);
+        Assert.Equal("A", failure.NetName);
+        Assert.Contains("It is on L1, where the net may have no track, and no via leads from it to L3", failure.Reason);
+        Assert.Empty(failure.Blockers);
+        // With vias there already it is routed.
+        foreach (var x in new[] { 5, 35 }) b.CreateVia(P(x, 10), Mm(0.5), Mm(0.25), 1, 4, "A");
+        Assert.Empty(new Autorouter(b, new RoutingOptions()).Route().Failures);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

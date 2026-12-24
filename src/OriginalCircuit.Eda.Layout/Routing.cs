@@ -95,6 +95,12 @@ public sealed record RoutingOptions
     public IReadOnlyList<RoutingArea> Areas { get; init; } = [];
 
     /// <summary>
+    /// Whether a net may run on a layer, by the layer's id, besides what the rules and <see cref="LayerUses"/> say: to keep a layer for some
+    /// nets. Null for yes. Pads on a layer that is not for their net are led down from.
+    /// </summary>
+    public Func<string, int, bool>? MayUse { get; init; }
+
+    /// <summary>
     /// How many times as dear a track of a differential pair, or of a net with a controlled impedance, is where no supply copper
     /// lies on a layer next to it. This keeps such tracks from crossing the splits between pours. 1 to pay no heed.
     /// </summary>
@@ -182,7 +188,7 @@ public sealed record RoutingBus(IReadOnlyList<string> Nets)
 
 /// <summary>An area that is dearer to route in.</summary>
 /// <param name="Outline">Its corners.</param>
-/// <param name="Cost">How many times as dear a track is in it; infinity for not at all, which leaves pads in it out of reach.</param>
+/// <param name="Cost">How many times as dear a track is in it; infinity for no tracks and vias at all, which leaves pads in it out of reach.</param>
 public sealed record RoutingArea(IReadOnlyList<CoordPoint> Outline, double Cost)
 {
     /// <summary>The layers it is on, by id; null for all.</summary>
@@ -190,6 +196,9 @@ public sealed record RoutingArea(IReadOnlyList<CoordPoint> Outline, double Cost)
 
     /// <summary>The nets it is for, such as the digital ones for an analogue area; null for all.</summary>
     public Func<string, bool>? AppliesTo { get; init; }
+
+    // Whether it is closed to a net's tracks, on a layer, or to its vias, which go through all of them.
+    internal bool Closes(string net, int? layer) => double.IsPositiveInfinity(Cost) && Outline.Count >= 3 && (layer is not { } on || Layers?.Contains(on) != false) && AppliesTo?.Invoke(net) != false;
 }
 
 /// <summary>Whether vias may touch the surface pads of their net.</summary>

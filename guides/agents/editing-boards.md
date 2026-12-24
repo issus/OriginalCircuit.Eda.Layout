@@ -58,7 +58,7 @@ For a whole board, from schematics to finished copper, see [Laying out a board](
 |-----|-------|
 | Parts | `move`, `beside`, `padAt`, `moveGroup`, `copyChannel`, `place` |
 | Copper by hand | `track`, `via`, `moveVia`, `delete`, `unroute`, `deadEnds` |
-| Copper worked out | `power`, `route`, `bus`, `repair`, `fanOut`, `stitch`, `fence`, `round`, `returnVias`, `tune`, `finish` |
+| Copper worked out | `power`, `keepOut`, `route`, `bus`, `repair`, `fanOut`, `stitch`, `fence`, `round`, `returnVias`, `tune`, `finish` |
 | Zones | `zone`, `changeZone`, `deleteZone`, `pour` |
 | Nets and rules | `padNet`, `rules`, `rule`, `addRule`, `removeRule` |
 

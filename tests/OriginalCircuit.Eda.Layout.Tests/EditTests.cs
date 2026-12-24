@@ -57,6 +57,129 @@ public class EditTests
         Assert.All(b.TrackList, t => Assert.Equal(("B", Mm(0.2)), (t.NetName, t.Width)));
     }
 
+    [Fact]
+    public void A_track_takes_its_net_from_what_it_ends_on()
+    {
+        var b = TwoChips();
+        b.CreateVia(P(15, 20), Mm(0.5), Mm(0.25), 1, 2, "C");
+        Run(b, """[{"do": "track", "points": [[15, 20], [25, 20]], "layer": "bottom"}, {"do": "track", "points": [[25, 25], [25, 20]], "layer": "bottom"}]""");
+        Assert.Equal(["B", "C", "C"], b.TrackList.Select(t => t.NetName));
+        var run = Run(b, """[{"do": "track", "points": [[5, 30], [8, 30]], "layer": "bottom"}]""");
+        Assert.False(run.IsComplete);
+        Assert.Contains("neither end is on a pad, a via or a track", run.ToText());
+    }
+
+    [Theory]
+    [InlineData("CK0", "CK0", true)]
+    [InlineData("CK0", "ck0", true)]
+    [InlineData("CK0", "CK", false)]
+    [InlineData("CK0CK0", "CK0", false)]
+    [InlineData("CK0", "CK0*", true)]
+    [InlineData("CK0", "*0", true)]
+    [InlineData("CK0", "C*0*0", false)]
+    public void A_name_without_a_star_is_that_name(string text, string pattern, bool isLike) => Assert.Equal(isLike, EditArguments.Like(text, pattern));
+
+    [Fact]
+    public void Problems_are_the_same_under_another_name_of_their_layer()
+    {
+        var b = TwoChips();
+        b.CreateTrack(P(5, 20), P(15, 20), Mm(0.2), 1, "A");
+        b.CreateTrack(P(5, 20.3), P(15, 20.3), Mm(0.2), 1, "C");
+        b.AddZone("C", 2, Box(1, 1, 5, 5));
+        b.CreateZone([PcbOutlineEdge.Line(P(30, 30)), PcbOutlineEdge.Line(P(35, 30)), PcbOutlineEdge.Line(P(35, 35))], 1, "A", "EMPTY");
+        var before = BoardReport.Of(b);
+        Assert.Contains(before.Problems, p => p.Kind == ProblemKind.Clearance);
+        Assert.Contains(before.Problems, p => p.Kind == ProblemKind.DeadEnd);
+        Assert.Contains(before.Problems, p => p.Kind == ProblemKind.UnpouredZone);
+        b.Rename(1, "Top Layer");
+        b.Rename(2, "Bottom Layer");
+        b.Rules[0] = b.Rules[0] with { Constraint = new PcbRuleConstraint.Clearance(Mm(0.2)) };
+        var change = BoardComparison.Between(before, BoardReport.Of(b));
+        Assert.Equal((0, 0, 0, 0), (change.New.Count, change.Gone.Count, change.Nets.Count, change.Zones.Count));
+        Assert.Equal(Verdict.Same, change.Verdict);
+    }
+
+    // Two nets from left to right, with an area between that only one of them may go through.
+    [Theory]
+    [InlineData(""" "except": "CK" """)]
+    [InlineData(""" "nets": ["CTRL"] """)]
+    public void Nets_can_be_kept_out_of_an_area(string who)
+    {
+        var b = new TestBoard(40, 30, 4);
+        foreach (var (net, y) in new[] { ("CK", 12.0), ("CTRL", 15) })
+        {
+            b.AddPad(net, 5, y, 0.5, 0.5);
+            b.AddPad(net, 35, y, 0.5, 0.5);
+        }
+        b.AddPad("CTRL", 20, 14, 0.5, 0.5);
+        var run = Run(b, $$"""[{"do": "keepOut", "area": [15, 5, 25, 20], {{who}}}, {"do": "route"}]""");
+        Assert.Contains("Out of reach in it: pad", run.ToText());
+        Assert.All(b.TrackList.Where(t => t.NetName == "CK"), t => Assert.Equal(P(0, 12).Y, t.Start.Y));
+        // Its two pads outside are joined round the area, on no layer through it.
+        Assert.Equal(2, BoardConnectivity.Find(b)["CTRL"].Count);
+        Assert.All(b.TrackList.Where(t => t.NetName == "CTRL"), t => Assert.True(new[] { 0.0, 0.25, 0.5, 0.75, 1 }.All(k =>
+            !(t.Start.X.ToMm() + (t.End.X - t.Start.X).ToMm() * k is > 15 and < 25 && t.Start.Y.ToMm() + (t.End.Y - t.Start.Y).ToMm() * k is > 5 and < 20))));
+        Assert.DoesNotContain(b.ViaList, v => v.NetName == "CTRL" && v.Location.X.ToMm() is > 14.8 and < 25.2 && v.Location.Y.ToMm() is > 4.8 and < 20.2);
+    }
+
+    [Fact]
+    public void A_fan_out_sets_no_via_in_an_area_its_net_is_kept_out_of()
+    {
+        // A chip's pad with room on its right only when the area there is open to it.
+        List<double> Vias(string first)
+        {
+            var b = new TestBoard(20, 20, 4);
+            var chip = b.AddPart("U1", 10, 10);
+            b.AddPad(chip, "GND", 0, 0, 0.3, 0.3);
+            b.AddPad("GND", 18, 18, 0.5, 0.5);
+            b.AddZone("GND", 2, [(1, 1), (19, 1), (19, 19), (1, 19)]);
+            var run = Run(b, $$"""[{{first}}{"do": "fanOut", "parts": "U1"}]""");
+            Assert.True(run.IsComplete, run.ToText());
+            return b.ViaList.Select(v => v.Location.X.ToMm()).ToList();
+        }
+        Assert.Single(Vias(""));
+        Assert.Empty(Vias("""{"do": "keepOut", "area": [5, 5, 15, 15], "nets": "GND"}, """));
+        Assert.True(Assert.Single(Vias("""{"do": "keepOut", "area": [5, 5, 10.2, 15], "nets": "GND"}, """)) > 10.2);
+        // Nor one in the pad itself.
+        var grid = new TestBoard(20, 20, 4);
+        var part = grid.AddPart("U1", 10, 10);
+        grid.AddPad(part, "GND", 0, 0, 0.6, 0.6);
+        grid.AddPad("GND", 18, 18, 0.5, 0.5);
+        grid.AddZone("GND", 2, [(1, 1), (19, 1), (19, 19), (1, 19)]);
+        var options = new FanOutOptions { ViaInPad = ViaInPad.Freely };
+        Assert.True(Assert.Single(FanOut.Plan(grid, part, options).Vias).TouchesPad);
+        Assert.Empty(FanOut.Plan(grid, part, options with { Areas = [new RoutingArea([P(5, 5), P(15, 5), P(15, 15), P(5, 15)], double.PositiveInfinity)] }).Vias);
+    }
+
+    [Fact]
+    public void A_layer_can_be_kept_for_some_nets()
+    {
+        var b = new TestBoard(40, 30, 4);
+        for (var i = 0; i < 6; i++)
+        {
+            b.AddPad($"D{i}", 5, 8 + i, 0.5, 0.5);
+            b.AddPad($"D{i}", 35, 13 - i, 0.5, 0.5);         // the other way round: they have to cross
+        }
+        b.AddPad("CK0", 5, 20, 0.5, 0.5);
+        b.AddPad("CK0", 35, 20, 0.5, 0.5);
+        var run = Run(b, """[{"do": "keepOut", "layers": ["L2", "L3"], "except": "CK*"}, {"do": "route", "nets": "CK*", "layers": "L2"}, {"do": "route"}]""");
+        Assert.True(run.IsComplete, run.ToText());
+        Assert.All(BoardConnectivity.Find(b), n => Assert.Single(n.Value));
+        Assert.All(b.TrackList.Where(t => t.NetName![0] == 'D'), t => Assert.Contains(t.Layer, (int[])[1, 4]));
+        Assert.Contains(b.TrackList, t => t is { NetName: "CK0", Layer: 2 });
+        Assert.Contains("needs an \"area\"", Run(b, """[{"do": "keepOut", "nets": "D1"}]""").ToText());
+    }
+
+    [Fact]
+    public void A_hole_without_a_number_goes_by_its_part()
+    {
+        var b = TwoChips();
+        var part = b.AddPart("J1", 30, 30, []);
+        b.AddPad(part, "", 0, 0, 0, 0, 1, plated: false).Designator = "";
+        b.CreateTrack(P(25, 30.55), P(35, 30.55), Mm(0.2), 1, "B");
+        Assert.Contains(BoardReport.Of(b).Problems, p => p.Kind is ProblemKind.Clearance or ProblemKind.Short && p.Message.Contains("J1, hole without a number"));
+    }
+
     // A chip whose capacitor stands far off, on four layers.
     private static (TestBoard Board, DesignIntent Intent) FarCapacitor()
     {

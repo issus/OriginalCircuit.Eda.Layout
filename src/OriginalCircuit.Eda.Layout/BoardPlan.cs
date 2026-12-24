@@ -403,7 +403,7 @@ public sealed class BoardPlan
         var pieces = BoardConnectivity.Islands(_board, name, []).Where(i => i.Any(s => s.Source is IPcbPad)).ToList();
         if (pieces.Count < 2) return null;
         var own = _options.ForNet?.Invoke(name)?.Layers ?? _options.Buses.FirstOrDefault(b => b.Nets.Contains(name, StringComparer.OrdinalIgnoreCase))?.Layers;
-        var slots = Enumerable.Range(0, _layers.Length).Where(i => (own is null || own.Contains(_layers[i])) && _rules.MayRoute(name, _layers[i]) && (_rules.For(name, _layers[i]).Width is not null || !_rules.HasWidthRule(name, _layers[i]))).ToArray();
+        var slots = Enumerable.Range(0, _layers.Length).Where(i => (own is null || own.Contains(_layers[i])) && _rules.MayRoute(name, _layers[i]) && _options.MayUse?.Invoke(name, _layers[i]) != false && (_rules.For(name, _layers[i]).Width is not null || !_rules.HasWidthRule(name, _layers[i]))).ToArray();
         if (slots.Length == 0) return null;
         var role = _rules.RoleOf(name);
         var fast = _rules.IsFast(name);
@@ -434,6 +434,8 @@ public sealed class BoardPlan
         IEnumerable<int> NodesOf(CopperShape s)
         {
             var slot = Array.IndexOf(_layers, s.Layer);
+            // A pad on a layer that is not for routing is led down from beside it.
+            if (slot < 0 && s.Source is IPcbPad) slot = slots[0];
             if (slot < 0) yield break;
             if (CellAt(new Pt((s.MinX + s.MaxX) / 2, (s.MinY + s.MaxY) / 2)) is { } middle) yield return slot * _area + middle;
             for (var y = (int)Math.Ceiling((s.MinY - _origin.Y) / _cell - 0.5); y <= (s.MaxY - _origin.Y) / _cell - 0.5; y++)

@@ -91,7 +91,7 @@ public sealed partial class Autorouter
                         var (outs, ins) = (StepsOf(from, side), StepsOf(to, -side));
                         if (outs.Count == 0 || ins.Count == 0) continue;
                         var starts = outs.ToDictionary(g => g.Key, g => g.Value.Min(m => m.Cost));
-                        var end = _search.Run(starts.Select(s => (s.Key, (float)s.Value)), (float)ViaCost(pair.P.Net), InPadCost, congestion, Across(pair.P), Along(pair.P), _ct, new Steering
+                        var end = _search.Run(starts.Select(s => (s.Key, (float)s.Value)), (float)ViaCost(pair.P.Net), InPadCost, congestion, Across(pair.P), Along(pair.P), Askew(pair.P), _ct, new Steering
                         {
                             TurnSteps = (int)Math.Ceiling(1.5 * widths.Max() / _pitch), ViaSteps = ViaSteps(pair), BendCost = PairBendCost,
                             Leaves = (node, d) => (float)(Through(outs[node], d).Cost - starts[node]),

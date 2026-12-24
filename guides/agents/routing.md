@@ -67,6 +67,25 @@ Beside the edits, for all of the list:
 
 What is known of currents decides widths before `supplyWidth` does. See [Currents](rules-and-currents.md#currents).
 
+Pads need not be on the layers you name. A net with `"layers": "L3"` and its pads on top leaves each by a short piece of track and a via, or by a via in the pad where
+`viaInPad` allows it.
+
+## Keeping others away
+
+The router knows clearances, but not that a slow control line does harm between two clocks. Marking a layer as high speed only makes slow nets
+avoid it where they can. To keep them out, say so before you route:
+
+```json
+[
+  { "do": "route", "nets": "CLK_*", "layers": "L3" },
+  { "do": "keepOut", "layers": "L3", "except": "CLK_*" },
+  { "do": "keepOut", "area": [20, 10, 34, 22], "nets": ["SPI_*", "I2C_*"] },
+  { "do": "route" }
+]
+```
+
+[`keepOut`](edits.md#keepout) holds for the rest of the list, and for that list only. Pads of a net in an area that is closed to it stay open: the notes name them.
+
 ## Route again
 
 ```json
@@ -174,7 +193,7 @@ nets, lengthens what is too short.
 
 - First of all nets, on one layer, over whole ground.
 - The width comes from a rule with an impedance. `rules` works one out for the stackup when it knows the interface; for others give the net a width rule.
-- `round` makes arcs of three times the width, or `radius`. `fence` sets ground vias along both sides, a twentieth of a wavelength apart at `frequency` in
+- `round` makes arcs of three times the width, or `radius`. `fence` sets ground vias along both sides, a pair's on its outside, a twentieth of a wavelength apart at `frequency` in
   GHz, or `pitch` mm.
 - Filters, couplers, antennas and matching networks are drawn by a person. Lock them, and route up to them.
 
@@ -196,6 +215,7 @@ Its note says which pad is not joined, where, why, and what walls it in:
 |--------|---------------|------------|
 | "There is no way through" | Walled in by copper that may not move, named after "behind" | Move the via or track that is named; `"makeWay": true`; another layer; move the part. If only pads are named, the rules leave no room between them |
 | "Every way is taken by other tracks" | New tracks of other nets need the same place | More `seconds`; route this net first, by itself; make room in the placement |
+| "It is on Top Layer, where the net may have no track, and no via leads from it to L3" | A layer rule keeps the net off the layer its own pad is on | Place a `via` in the pad, or let the rule have the pad's layer |
 | "Its rules leave it no layer to be routed on" | Its routing layer rule, `layers` and `layerUses` have nothing in common | Correct the one that is wrong |
 
 First look: `draw --area` round the place, with `--net` for the one that failed, and `show --at x,y` for what is there. Then change one thing, and
@@ -228,6 +248,7 @@ In .NET the router has some more parameters, for programs that use the library t
 | `AnyAngle` | false | code only. Tracks the shortest way instead of straight and diagonal |
 | `Grid` | by widths and gaps | `grid` |
 | `MaxPasses` | 40 | code only |
+| `MayUse` | every net on every layer | `keepOut` with `layers` |
 | `ViaCost` | 2 mm | `viaCost` |
 | `FastViaCost` | 3 | code only. How many times as dear a via is on a fast net |
 | `ViaInPad` | `LastResort` | `viaInPad` |
@@ -240,7 +261,7 @@ In .NET the router has some more parameters, for programs that use the library t
 | `MakeWay` | false | `makeWay` |
 | `ForNet` | none | code only. `NetRouting`: `Layers`, `Order` (lower goes first) and `Width` of one net. In a list, give the net an edit of its own |
 | `Buses` | none | `bus`. `RoutingBus`: `Path`, `Corridor`, `Layers` |
-| `Areas` | none | code only. `RoutingArea`: an outline that is `Cost` times as dear or shut, on some `Layers`, and only for what it `AppliesTo` |
+| `Areas` | none | `keepOut` with `area`. `RoutingArea`: an outline that is `Cost` times as dear or shut, on some `Layers`, and only for what it `AppliesTo` |
 | `ReferenceGapCost` | 5 | code only. How many times as dear a fast track is without copper beside it |
 | `SupplyWidth` | 0.5 mm | `supplyWidth` |
 | `Amperes` | none | `currents` |

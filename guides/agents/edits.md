@@ -17,7 +17,7 @@ Lengths are millimetres. A field without a default has to be given, unless the t
 | | | [`finish`](#finish) | | |
 | | | [`tune`](#tune) | | |
 | | | [`round`](#round) | | |
-| | | [`fence`](#fence) | | |
+| | | [`fence`](#fence), [`keepOut`](#keepout) | | |
 
 ## Parts
 
@@ -140,7 +140,7 @@ Lays a track through two places or more.
 |-------|---------|------------|
 | `points` | | The places. A pad among them has to be on the net and on the layer |
 | `layer` | | The layer |
-| `net` | that of the pads | The net. Needed when no point is a pad |
+| `net` | that of the pad, via or track at either end | The net. Needed when neither end is on one |
 | `width` | what the net's rule prefers on that layer | |
 
 ```json
@@ -267,6 +267,30 @@ Routes nets side by side, along a path when one is given: see [Buses](routing.md
 [{ "do": "bus", "nets": ["D0", "D1", "D2", "D3"], "path": [[12, 30], [28, 30], [40, 18]], "corridor": 3, "layers": "L3" }]
 ```
 
+### keepOut
+
+Keeps nets out of an area, or off whole layers, in all routing further down the list (`route`, `bus`, `repair`, and an area also in `fanOut`). It is not saved with the board, so
+the next list has to say it again.
+
+| Field | Default | What it is |
+|-------|---------|------------|
+| `area` | the whole board | Where |
+| `layers` | all | On which layers. An `area`, `layers`, or both have to be given |
+| `nets` | all | The nets to keep out |
+| `except` | none | Or those that may go there, and no others |
+| `cost` | closed | 5 makes a track in the area five times as dear, in place of closing it. For an `area` only |
+
+Vias go through every layer, so an area closed on one layer is closed to the nets' vias. A whole layer that is closed lets vias through.
+The notes name what is there already, which stays, and the pads in a closed area, which cannot be reached.
+
+```json
+[
+  { "do": "keepOut", "layers": "L3", "except": "CLK_*" },
+  { "do": "keepOut", "area": [20, 10, 34, 22], "nets": ["SPI_*", "I2C_*"] },
+  { "do": "route" }
+]
+```
+
 ### repair
 
 Takes up routing that clashes, as after parts have moved, back to the nearest junction, and routes those nets again.
@@ -298,7 +322,8 @@ The two outer rows are left to tracks. Pads that are joined to a via already are
 
 ### stitch
 
-Joins a net's layers with vias, over an area or under a pad. Pour first if something changed: a via goes only where its net has copper on two layers.
+Joins a net's layers with vias, over an area or under a pad. Pour first if something changed: a via goes only where its net has copper on two layers. The result
+tells such places from those without room. Cutouts in the pours stay free of vias.
 
 | Field | Default | What it is |
 |-------|---------|------------|
@@ -378,7 +403,8 @@ Makes the corners of nets' tracks into arcs.
 
 ### fence
 
-Sets ground vias along both sides of nets' tracks.
+Sets ground vias along both sides of nets' tracks. The two nets of a pair are fenced as one line, on the outside, if `nets` has both. No via goes into a
+cutout of the pours.
 
 | Field | Default | What it is |
 |-------|---------|------------|
@@ -388,6 +414,7 @@ Sets ground vias along both sides of nets' tracks.
 | `pitch` | by the frequency | From via to via |
 | `gap` | the track's width, or the clearance where that is more | From the track's edge to the vias' copper |
 | `diameter`, `hole` | what the ground's rule prefers | |
+| `cutSupplies` | false | Whether vias may stand as closely in the areas of supplies on other layers. Otherwise they leave at least half of such an area between them, and the notes tell of the gaps |
 
 ```json
 [{ "do": "fence", "nets": "RF_*", "net": "GND", "frequency": 6 }]

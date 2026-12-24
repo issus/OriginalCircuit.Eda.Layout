@@ -175,6 +175,7 @@ internal sealed class EditArguments(JsonElement json, IPcbDocument board)
     public static bool Like(string text, string pattern)
     {
         var pieces = pattern.Split('*');
+        if (pieces.Length == 1) return string.Equals(text, pattern, StringComparison.OrdinalIgnoreCase);
         if (!text.StartsWith(pieces[0], StringComparison.OrdinalIgnoreCase)) return false;
         var at = pieces[0].Length;
         for (var i = 1; i < pieces.Length - 1; i++)

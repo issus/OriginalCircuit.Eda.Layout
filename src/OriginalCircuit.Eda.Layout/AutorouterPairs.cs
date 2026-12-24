@@ -71,7 +71,7 @@ public sealed partial class Autorouter
                 ViasApart = Math.Max(p.ViaDiameter.ToRaw() + _rules.Clearance(via, via2), p.ViaHole.ToRaw() + HoleGap(p.Net)) + 4,
                 Whole = new NetPlan
                 {
-                    Net = p.Net, Layers = layers.ToArray(), Widths = sides.Select(s => 2 * s.Item1 + s.Item2).ToArray(), MinWidths = least.Select(s => 2 * s.Item1 + s.Item2).ToArray(),
+                    Net = p.Net, Layers = layers.ToArray(), Exits = p.Exits.Intersect(n2.Exits).ToArray(), Widths = sides.Select(s => 2 * s.Item1 + s.Item2).ToArray(), MinWidths = least.Select(s => 2 * s.Item1 + s.Item2).ToArray(),
                     ViaDiameter = p.ViaDiameter, ViaHole = p.ViaHole,
                 },
             };

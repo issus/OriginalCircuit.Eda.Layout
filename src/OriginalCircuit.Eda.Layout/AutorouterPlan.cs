@@ -7,6 +7,7 @@ namespace OriginalCircuit.Eda.Layout;
 public sealed partial class Autorouter
 {
     private const float OffPlan = 2;    // how many times as dear other layers are than those planned
+    private const float OnExit = 8;     // and those a net is only to leave its pads on
 
     private IReadOnlyDictionary<string, IReadOnlySet<int>> _planned = new Dictionary<string, IReadOnlySet<int>>();
 
@@ -60,7 +61,7 @@ public sealed partial class Autorouter
         foreach (var net in nets)
         {
             var on = _planned[net.Net];
-            var keep = Enumerable.Range(0, net.Layers.Length).Where(i => on.Contains(net.Layers[i])).ToArray();
+            var keep = Enumerable.Range(0, net.Layers.Length).Where(i => on.Contains(net.Layers[i]) || net.Exits.Contains(net.Layers[i])).ToArray();
             double[] Of(double[] all) => keep.Select(i => all[i]).ToArray();
             (net.Layers, net.Widths, net.MinWidths, net.Wished) = (keep.Select(i => net.Layers[i]).ToArray(), Of(net.Widths), Of(net.MinWidths), net.Wished is { } w ? Of(w) : null);
             net.Needed = net.Needed is { } needed ? Of(needed) : null;
@@ -69,5 +70,5 @@ public sealed partial class Autorouter
         foreach (var (net, layers, widths, least, wished, needed) in had) (net.Layers, net.Widths, net.MinWidths, net.Wished, net.Needed) = (layers, widths, least, wished, needed);
     }
 
-    private float OnPlan(NetPlan net, int layer) => net.Bus is null && _planned.TryGetValue(net.Net, out var on) && !on.Contains(layer) ? OffPlan : 1;
+    private float OnPlan(NetPlan net, int layer) => net.Exits.Contains(layer) ? OnExit : net.Bus is null && _planned.TryGetValue(net.Net, out var on) && !on.Contains(layer) ? OffPlan : 1;
 }

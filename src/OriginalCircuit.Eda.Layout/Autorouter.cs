@@ -48,6 +48,7 @@ public sealed partial class Autorouter
     {
         public required string Net { get; init; }
         public required int[] Layers { get; set; }                  // the layers it may be routed on
+        public int[] Exits { get; init; } = [];                     // those of them that are there only to get from its pads to the others
         public double[] Widths { get; set; } = [];                  // the width on each
         public double[] MinWidths { get; set; } = [];
         public double[]? Wished { get; set; }                       // what to make it where there is room in the end, if more
@@ -144,7 +145,16 @@ public sealed partial class Autorouter
         var currents = whole is null ? PadCurrents.Of(_document, _options.Supplies?.Invoke(net)) : null;
         var isSupply = _rules.RoleOf(net) is NetRole.Power or NetRole.Ground || whole is > 0 || currents is not null;
         var tracksOnly = isSupply && !_board.Planes.ContainsValue(net) && !_document.Zones.Any(z => string.Equals(z.NetName, net, StringComparison.OrdinalIgnoreCase));
-        foreach (var layer in ((asked?.Layers ?? _options.Buses.FirstOrDefault(b => b.Nets.Contains(net, StringComparer.OrdinalIgnoreCase))?.Layers) is { } own ? _board.Signal.Where(own.Contains) : _layers).Where(l => _rules.MayRoute(net, l)))
+        foreach (var layer in ((asked?.Layers ?? _options.Buses.FirstOrDefault(b => b.Nets.Contains(net, StringComparer.OrdinalIgnoreCase))?.Layers) is { } own ? _board.Signal.Where(own.Contains) : _layers).Where(l => _rules.MayRoute(net, l) && _options.MayUse?.Invoke(net, l) != false)) Take(layer);
+        // Layers for supplies are for supplies, unless they are all there is.
+        if (asked?.Layers is null && _options.Layers is null && !isSupply && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
+        // Pads that are on none of them are led down to them: a short piece on their own layer, and a via.
+        var among = layers.Select(l => l.Layer).ToHashSet();
+        var exits = among.Count == 0 ? [] : BoardConnectivity.Islands(_board, net, []).Where(i => i.Any(s => s.Source is IPcbPad) && !i.Any(s => among.Contains(s.Layer)))
+            .SelectMany(i => i.Where(s => s.Source is IPcbPad)).Select(s => s.Layer).Distinct().Where(l => _board.Signal.Contains(l) && _rules.MayRoute(net, l)).Order().ToArray();
+        foreach (var layer in exits) Take(layer);
+
+        void Take(int layer)
         {
             if (_rules.PairGap(net, layer)?.Width is { } side) layers.Add((layer, side.Preferred.ToRaw(), side.Min.ToRaw()));
             else if (_rules.TrackWidth(net, layer) is { } w)
@@ -161,11 +171,9 @@ public sealed partial class Autorouter
                 layers.Add((layer, wide, Math.Min(wide, width)));
             }
         }
-        // Layers for supplies are for supplies, unless they are all there is.
-        if (asked?.Layers is null && _options.Layers is null && !isSupply && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
         var plan = new NetPlan
         {
-            Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Turn = asked?.Order ?? 0, IsFast = _rules.IsFast(net), IsSupply = isSupply, IsGiven = asked?.Width is not null, Currents = currents,
+            Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Exits = exits, Turn = asked?.Order ?? 0, IsFast = _rules.IsFast(net), IsSupply = isSupply, IsGiven = asked?.Width is not null, Currents = currents,
             Usual = layers.ToDictionary(l => l.Layer, l => new UsualTrack(l.Width, l.Min, _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity)),
             UsualVia = _rules.ViaToUse(net, _options.DefaultViaDiameter, _options.DefaultViaHole),
         };
@@ -476,7 +484,8 @@ public sealed partial class Autorouter
         int unjoined = int.MaxValue, vain = 0;
         // Down to the planes first. What stands in the way of a signal there may move like any other track.
         if (options.DropSupplies)
-            laid.UnionWith(FanOut.Supplies(board, new FanOutOptions { ViaInPad = options.ViaInPad, SupplyWidth = options.SupplyWidth, Amperes = options.Amperes, Supplies = options.Supplies, Pads = p => options.Nets?.Contains(p.NetName!, StringComparer.OrdinalIgnoreCase) != false }).Apply(board));
+            laid.UnionWith(FanOut.Supplies(board, new FanOutOptions { ViaInPad = options.ViaInPad, SupplyWidth = options.SupplyWidth, Amperes = options.Amperes, Supplies = options.Supplies, Areas = options.Areas, Pads = p => options.Nets?.Contains(p.NetName!, StringComparer.OrdinalIgnoreCase) != false
+                && !options.Areas.Any(a => a.Closes(p.NetName!, null) && new CopperArea(a.Outline.Select(Pt.Of).ToArray()).Contains(Pt.Of(p.Location))) }).Apply(board));
         Centre();
         pour();
         // One plan for all rounds, or what one laid by it the next would move.
@@ -728,7 +737,7 @@ public sealed partial class Autorouter
             if (others.Count == 1 && !others[0].Any(s => s.Kind == PcbScopeTest.Zone) && !double.IsPositiveInfinity(margin) && Prepare(net, others[0], [source], near.To, near.From, margin, net.MinWidths, out var back, out _)
                 && Search(back) < 0 && !_search.LeftWindow && Within(others[0])) break;
         }
-        int Search(List<(int, float)> from) => _search.Run(from, (float)ViaCost(net.Net), InPadCost, congestion, Across(net), Along(net), _ct);
+        int Search(List<(int, float)> from) => _search.Run(from, (float)ViaCost(net.Net), InPadCost, congestion, Across(net), Along(net), Askew(net), _ct);
         if (quiet) return null;
         if (Prepare(net, source, others, near.From, near.To, margins[1], net.MinWidths, out var again, out _)) Search(again);
         // Which end is walled in? The one from which less can be reached.
@@ -738,8 +747,12 @@ public sealed partial class Autorouter
             && Prepare(net, target2, [source], near.To, near.From, margins[1], net.MinWidths, out var back2, out _)
             && Search(back2) < 0 && _search.Explored < explored)
             (at, blockers) = (far, Blockers(net));
+        // What is on none of the net's layers cannot be left at all.
+        var shut = new[] { source }.Concat(others).Where(o => !o.Any(s => s.Kind == PcbScopeTest.Zone || net.Layers.Contains(s.Layer))).Select(o => o.FirstOrDefault(s => s.Source is IPcbPad) ?? o[0]).FirstOrDefault();
+        if (shut is not null) (at, blockers) = (shut, ([], []));
         net.Failures[pad.Source] = new RoutingFailure(net.Net, LayoutBoard.Describe(at), Middle(at).ToCoordPoint(),
-            _keepAll ? "Every way is taken by other tracks." : "There is no way through.", blockers.Names) { Walls = blockers.Walls };
+            shut is not null ? $"It is on {_board.LayerName(shut.Layer)}, where the net may have no track, and no via leads from it to {string.Join(" or ", net.Layers.Select(_board.LayerName))}."
+            : _keepAll ? "Every way is taken by other tracks." : "There is no way through.", blockers.Names) { Walls = blockers.Walls };
         return null;
     }
 
@@ -758,6 +771,9 @@ public sealed partial class Autorouter
     // Alternate layers prefer to run across and along the board, so that tracks on neighbouring layers cross. The outer ones run as they like.
     private float[] Across(NetPlan net) => _search.Layers.Select(l => OnPlan(net, l) * (Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 0 ? 1.3f : 1f)).ToArray();
     private float[] Along(NetPlan net) => _search.Layers.Select(l => OnPlan(net, l) * (Array.IndexOf(_layers, l) is var i && i > 0 && i < _layers.Length - 1 && i % 2 == 1 ? 1.3f : 1f)).ToArray();
+
+    // Askew is as dear on every layer, but for one a net is only to leave: there it would be a cheap way on.
+    private float[] Askew(NetPlan net) => _search.Layers.Select(l => 1.05f * (net.Exits.Contains(l) ? OnExit : 1)).ToArray();
 
     // Draws up the window for a connection, with where it starts and where it can end.
     private bool Prepare(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, CopperShape from, CopperShape to, double margin, double[] widths,
@@ -821,6 +837,8 @@ public sealed partial class Autorouter
                 if (keepout.BlocksTracks && keepout.Layers.Contains(net.Layers[slot])) _search.BlockArea(false, slot, area, widths[slot] / 2 - 1);
             if (keepout.BlocksVias) _search.MarkVia(GridSearch.Hard, [], [area], viaRadius - 1);
         }
+        for (var slot = 0; slot < net.Layers.Length; slot++) foreach (var area in ClosedTo(net.Net, net.Layers[slot])) _search.BlockArea(false, slot, area, widths[slot] / 2 - 1);
+        foreach (var area in ClosedTo(net.Net, null)) _search.MarkVia(GridSearch.Hard, [], [area], viaRadius - 1);
 
         foreach (var layer in _board.Signal)
         {
@@ -932,7 +950,17 @@ public sealed partial class Autorouter
         foreach (var (keepout, area) in _board.Keepouts)
             if ((shape.Kind == PcbScopeTest.Via ? keepout.BlocksVias : keepout.BlocksTracks) && area.IsNear(shape, 0) && keepout.Layers.Contains(shape.Layer)
                 && (area.Contains(shape.Lines[0].A) || area.GapToEdges(shape, 0).Gap < -2)) return true;
-        return false;
+        return shape.Net is { } net && ClosedTo(net, shape.Layer).Any(a => a.IsNear(shape, 0) && (a.Contains(shape.Lines[0].A) || a.GapToEdges(shape, 0).Gap < -2));
+    }
+
+    private readonly Dictionary<(string Net, int? Layer), List<CopperArea>> _closed = new();
+
+    // The areas closed to a net on a layer; for null, on any.
+    private List<CopperArea> ClosedTo(string net, int? layer)
+    {
+        if (_options.Areas.Count == 0) return [];
+        if (_closed.TryGetValue((net, layer), out var known)) return known;
+        return _closed[(net, layer)] = _options.Areas.Where(a => a.Closes(net, layer)).Select(a => new CopperArea(a.Outline.Select(Pt.Of).ToArray())).ToList();
     }
 
     private Wiring Build(NetPlan net, List<int> path, double[] widths, Dictionary<int, Pt> landings)

@@ -36,6 +36,9 @@ public sealed record FanOutOptions
     /// beside it. That is for <see cref="FanOut.Supplies"/>.
     /// </summary>
     public double WidePad { get; init; } = 3;
+
+    // Areas that may be closed to some nets.
+    internal IReadOnlyList<RoutingArea> Areas { get; init; } = [];
 }
 
 /// <summary>A pad that could not be led to a via.</summary>
@@ -239,7 +242,8 @@ public static class FanOut
                 var drawn = new CopperShape { Source = pads, Kind = PcbScopeTest.Via, Layer = shape.Layer, Net = net };
                 foreach (var i in Enumerable.Range(0, places.Count).Where(i => exits.Any(e => e.IsNear(places[i].At, diameter.ToRaw() / 2.0, drawn, layout.Rules)))) places[i] = (places[i].Cost + BeforeFastPad, places[i].At);
                 string? why = null;
-                if (options.ViaInPad == ViaInPad.Freely && probe.Via(pad.Location, diameter, hole, net).Count == 0)
+                var closed = options.Areas.Where(a => a.Closes(net, null)).Select(a => new CopperArea(a.Outline.Select(Pt.Of).ToArray())).ToList();
+                if (options.ViaInPad == ViaInPad.Freely && !closed.Any(a => a.Contains(at)) && probe.Via(pad.Location, diameter, hole, net).Count == 0)
                 {
                     var drop = new RoutedVia(net, pad.Location, diameter, hole, layout.Copper[0].Id, layout.Copper[^1].Id, true);
                     probe.Add(drop);
@@ -250,6 +254,7 @@ public static class FanOut
                 {
                     var disc = new CopperShape { Source = pads, Kind = PcbScopeTest.Via, Layer = shape.Layer, Net = net, Lines = [(place, place)], Radius = diameter.ToRaw() / 2.0 }.Measure();
                     if (CopperShape.Gap(disc, shape, 1).Gap < 0) continue;      // on the pad it would draw the solder away
+                    if (closed.Any(a => a.Contains(place) || a.GapToEdges(disc, 0).Gap < -2)) continue;
                     if (probe.Via(place.ToCoordPoint(), diameter, hole, net) is { Count: > 0 } hits)
                     {
                         why ??= $"The via would be too near {hits[0].Description}.";

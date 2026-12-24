@@ -162,6 +162,8 @@ covers the loops of converters and motor drives with areas instead of tracks, jo
 - The loops of converters come from the schematics: without `--project` they are left out.
 - What has zones is left as it is, unless `"replace": true` takes them away first.
 - Its notes name the pads an area does not reach. The router joins them with tracks: look at each that carries much.
+- Areas on inner layers stay empty until vias reach them, as a pour with nothing of its net in it is taken away. That is no fault at this step: `route` leads the
+  supplies' pads down first, and pours again.
 
 **Two grounds** share the board between them, each where its pads are, with no more than the usual clearance in between. If the two sides are **isolated** from each other, as at an
 isolator, an optocoupler or a transformer, that is not enough, and nothing in the files tells the tool. Before `power` and `route`, have two things made in the board's program: a keepout for tracks, vias and pours
@@ -178,7 +180,8 @@ A board without ground layers gets ground on its outer layers. Join the two afte
 
 ## Route
 
-Give what is delicate its own edits, and the best ways, before the rest. [Routing](routing.md) has all of the parameters.
+**Route the sensitive nets first, look at them, and then limit where all others may go.** One `route` for the whole board soon says "all is joined", and may
+have put controls between two clocks or beside a sensitive input. No check finds that: only the pictures show it. [Routing](routing.md) has all of the parameters.
 
 ```json
 [
@@ -186,11 +189,15 @@ Give what is delicate its own edits, and the best ways, before the rest. [Routin
   { "do": "round", "nets": "RF_*" },
   { "do": "fence", "nets": "RF_*", "net": "GND", "frequency": 10 },
   { "do": "bus", "nets": "class:CAMERA", "layers": "L3" },
+  { "do": "keepOut", "layers": "L3", "except": "class:CAMERA" },
   { "do": "route", "seconds": 300 },
   { "do": "finish" },
   { "do": "deadEnds" }
 ]
 ```
+
+**Channels that repeat**: place and route one of them until it is good, copy it with [`copyChannel`](edits.md#copychannel), and only then route what leads out of them. Routed all at once
+no two come out alike.
 
 ## Look at it
 

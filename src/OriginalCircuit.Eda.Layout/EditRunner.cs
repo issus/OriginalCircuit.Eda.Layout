@@ -16,6 +16,8 @@ internal sealed class EditRunner
     private readonly ReportOptions _told;
     private readonly IReadOnlyDictionary<int, LayerUse>? _uses;
     private readonly CancellationToken _cancellation;
+    private readonly List<RoutingArea> _keptOut = [];       // areas and layers some nets are to stay out of, for the edits that follow
+    private readonly List<(IReadOnlyList<int> Layers, Func<string, bool> Applies)> _reserved = [];
     private IReadOnlyList<RoutingArea> _keepOff = [];       // where the power copper wants no other tracks
     private readonly HashSet<object> _fixed;        // copper that belongs to parts and pours: no edit is about it
     private readonly List<PcbLayerInfo> _copper;
@@ -167,7 +169,8 @@ internal sealed class EditRunner
         var places = a.Places("points", 2);
         var layer = a.Layer("layer");
         var pads = places.Where(p => p.Pad is not null).Select(p => p.Pad!).ToList();
-        var net = a.Has("net") ? a.Net("net") : pads.FirstOrDefault()?.NetName ?? throw new EditException("it needs \"net\", as no point is a pad on a net");
+        var net = a.Has("net") ? a.Net("net") : pads.FirstOrDefault()?.NetName ?? NetAt(places[0].At, layer) ?? NetAt(places[^1].At, layer)
+            ?? throw new EditException("it needs \"net\", as neither end is on a pad, a via or a track that has one");
         if (pads.FirstOrDefault(p => !Same(p.NetName, net)) is { } wrong) throw new EditException($"pad {wrong.Designator} is on {wrong.NetName ?? "no net"}, not on {net}");
         if (pads.FirstOrDefault(p => p.HoleSize == Coord.Zero && p.Layer != layer) is { } other) throw new EditException($"pad {other.Designator} is on {Name(other.Layer)}, not on {Name(layer)}");
         var width = a.MmOr("width") ?? Room.Rules.For(net, layer).Width?.Preferred ?? throw new EditException($"the rules give {net} no width on {Name(layer)}: say \"width\"");
@@ -184,6 +187,14 @@ internal sealed class EditRunner
         foreach (var t in made) Room.Put(t);
         _placement = null;
         return $"{net} on {Name(layer)}, {(made.Count == 1 ? "1 piece" : $"{made.Count} pieces")}, {Mm(length)} mm long and {Mm(width.ToRaw())} wide";
+    }
+
+    // The net of the via, track or pad a place is on; null for none, or for more than one.
+    private string? NetAt(CoordPoint at, int layer)
+    {
+        var spot = new CopperShape { Source = this, Kind = PcbScopeTest.Track, Layer = layer, Lines = [(Pt.Of(at), Pt.Of(at))] }.Measure();
+        var nets = Room.Touching(spot).Where(s => s is { Zone: null, IsBareHole: false, Net: not null } && s.Kind != PcbScopeTest.Zone).Select(s => s.Net!).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+        return nets.Count == 1 ? nets[0] : null;
     }
 
     public string Via(EditArguments a)
@@ -340,6 +351,36 @@ internal sealed class EditRunner
 
     public string Route(EditArguments a) => Route(a, null);
 
+    public string KeepOut(EditArguments a)
+    {
+        if (a.Has("nets") && a.Has("except")) throw new EditException("it takes \"nets\" to keep out, or \"except\" for those that may, not both");
+        if (!a.Has("area") && !a.Has("layers")) throw new EditException("it needs an \"area\", \"layers\", or both");
+        var layers = a.Has("layers") ? a.Layers("layers") : null;
+        var cost = a.NumberOr("cost");
+        if (cost is <= 1) throw new EditException("\"cost\" is how many times as dear it is: more than 1");
+        if (cost is not null && !a.Has("area")) throw new EditException("\"cost\" is for an \"area\"");
+        var named = a.Has("nets") || a.Has("except") ? a.Nets(a.Has("nets") ? "nets" : "except").ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
+        var isOut = a.Has("nets");
+        bool Applies(string net) => named is null || named.Contains(net) == isOut;
+        var on = layers is null ? "all layers" : string.Join(", ", layers.Select(Name));
+        var who = named is null ? "all nets" : isOut ? List(named) : $"all but {List(named)}";
+        if (!a.Has("area"))
+        {
+            _reserved.Add((layers!, Applies));
+            var there = _board.Tracks.Where(t => layers!.Contains(t.Layer) && t.NetName is { } n && Applies(n)).Select(t => t.NetName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (there.Count > 0) Notes.Add($"There already, and left: tracks of {List(there)}");
+            return $"{who} kept off {on} from here on";
+        }
+        var outline = a.Area("area");
+        _keptOut.Add(new RoutingArea(outline, cost ?? double.PositiveInfinity) { Layers = layers, AppliesTo = Applies });
+        var area = new CopperArea(outline.Select(Pt.Of).ToArray());
+        var within = _copper.Where(l => layers?.Contains(l.Id) != false).SelectMany(l => Room.Touching(new CopperShape { Source = this, Kind = PcbScopeTest.Region, Layer = l.Id, Areas = [area] }.Measure()))
+            .Where(s => s is { Zone: null, Net: not null } && s.Kind != PcbScopeTest.Zone && Applies(s.Net)).DistinctBy(s => s.Source, ReferenceEqualityComparer.Instance).ToList();
+        if (within.Where(s => s.Source is not IPcbPad).Select(s => s.Net).Distinct(StringComparer.OrdinalIgnoreCase).ToList() is { Count: > 0 } laid) Notes.Add($"There already, and left: tracks or vias of {List(laid)}");
+        if (cost is null && within.Where(s => s.Source is IPcbPad).Select(LayoutBoard.Describe).ToList() is { Count: > 0 } pads) Notes.Add($"Out of reach in it: {List(pads)}");
+        return cost is null ? $"{who} kept out of it on {on} from here on" : $"{who} pay {F(cost.Value)} times as much in it on {on} from here on";
+    }
+
     public string Bus(EditArguments a)
     {
         var bus = new RoutingBus(a.Nets("nets"))
@@ -415,7 +456,7 @@ internal sealed class EditRunner
     private string Routed(RoutingOptions options, int rounds)
     {
         var inPads = InPads();
-        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Amperes = Current, Supplies = Drawn, Areas = [.. options.Areas, .. _keepOff] }, rounds, null, _cancellation);
+        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Amperes = Current, Supplies = Drawn, Areas = [.. options.Areas, .. _keepOff, .. _keptOut], MayUse = _reserved.Count == 0 ? null : (net, layer) => !_reserved.Any(r => r.Layers.Contains(layer) && r.Applies(net)) }, rounds, null, _cancellation);
         Changed();
         if (InPads() - inPads is > 0 and var more) Notes.Add($"{more} of the vias stand in surface pads: those have to be filled and capped, which the board's maker has to be told");
         if (results.Count == 0) return "nothing could be routed";
@@ -427,7 +468,7 @@ internal sealed class EditRunner
 
     public string FanOut(EditArguments a)
     {
-        var options = new FanOutOptions { Amperes = Current, Supplies = Drawn };
+        var options = new FanOutOptions { Amperes = Current, Supplies = Drawn, Areas = [.. _keptOut] };
         if (a.Has("reach")) options = options with { Reach = a.Mm("reach") };
         var fan = Layout.FanOut.Plan(_board, a.Parts("parts"), options);
         foreach (var r in fan.Refused) Notes.Add($"pad {r.Pad.Designator} ({r.Pad.NetName ?? "no net"}): {r.Reason}");
@@ -450,7 +491,9 @@ internal sealed class EditRunner
         foreach (var r in result.Refused) Notes.Add($"none at {At(r.Location)}: {r.Reason}");
         result.Apply(_board);
         Changed();
-        return $"{result.Vias.Count} vias, {result.Refused.Count} places without room";
+        var bare = result.Refused.Count(r => r.LacksCopper);
+        var text = $"{result.Vias.Count} vias, {result.Refused.Count - bare} places without room";
+        return bare == 0 ? text : $"{text}, {bare} where the net has copper on fewer than two layers to join: pour its zones or route it first";
     }
 
     public string Round(EditArguments a)
@@ -464,7 +507,7 @@ internal sealed class EditRunner
 
     public string Fence(EditArguments a)
     {
-        var options = new FenceOptions { Pitch = a.MmOr("pitch"), Gap = a.MmOr("gap"), Vias = new StitchOptions { Diameter = a.MmOr("diameter"), HoleSize = a.MmOr("hole") } };
+        var options = new FenceOptions { Pitch = a.MmOr("pitch"), Gap = a.MmOr("gap"), CutSupplies = a.Flag("cutSupplies", false), Vias = new StitchOptions { Diameter = a.MmOr("diameter"), HoleSize = a.MmOr("hole") } };
         if (a.Has("frequency")) options = options with { Frequency = a.Number("frequency") };
         FenceResult result;
         try { result = new ViaStitcher(_board).Fence(a.Nets("nets"), a.Has("net") ? a.Net("net") : null, options); }
@@ -485,7 +528,8 @@ internal sealed class EditRunner
         else
         {
             var tuner = new LengthTuner(_board, options);
-            var names = (a.Has("nets") ? a.Nets("nets") : []).Concat(a.Has("pairs") ? a.Names("pairs").SelectMany(p => _board.DifferentialPairs.Select(d => d.Name).Where(d => EditArguments.Like(d, p)).ToList() is { Count: > 0 } some ? some : throw new EditException($"the board has no pair {p}")) : []).ToList();
+            var names = (a.Has("nets") ? a.Nets("nets") : []).Concat(a.Has("pairs") ? a.Names("pairs").SelectMany(p => _board.DifferentialPairs.Select(d => d.Name).Where(d => EditArguments.Like(d, p)).ToList() is { Count: > 0 } some ? some
+                : throw new EditException($"the board has no pair {p}; it has {List(_board.DifferentialPairs.Select(d => d.Name))}")) : []).ToList();
             if (a.Has("tolerance") == a.Has("delay")) throw new EditException("it needs either \"tolerance\" in millimetres or \"delay\" in picoseconds");
             result = a.Has("delay") ? tuner.MatchDelays(names, a.Number("delay"), a.NumberOr("target")) : tuner.MatchLengths(names, a.Mm("tolerance"), a.MmOr("target"));
             unit = a.Has("delay") ? " ps" : " mm";
@@ -746,6 +790,8 @@ internal sealed class EditRunner
         public IReadOnlyList<ProbeHit> Track(CoordPoint from, CoordPoint to, Coord width, int layer, string? net) => Left(_probe.Track(from, to, width, layer, net));
         public IReadOnlyList<ProbeHit> Via(CoordPoint at, Coord diameter, Coord hole, string? net) => Left(_probe.Via(at, diameter, hole, net));
         private List<ProbeHit> Left(IReadOnlyList<ProbeHit> hits) => hits.Where(h => h.Object is null || !_gone.Contains(h.Object)).ToList();
+
+        public IEnumerable<CopperShape> Touching(CopperShape shape) => _probe.Board.Index.Near(shape, 1).Where(s => !_gone.Contains(s.Source) && CopperShape.Gap(shape, s, 1).Gap <= s.Slack).ToList();
 
         public void Drop(object o) => _gone.Add(_standIns.Remove(o, out var standIn) ? standIn : o);
 

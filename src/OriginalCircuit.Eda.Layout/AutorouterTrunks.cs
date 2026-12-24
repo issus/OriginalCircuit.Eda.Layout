@@ -43,7 +43,7 @@ public sealed partial class Autorouter
                     if (part == 1 && !isKnown) continue;
                     for (var slot = 0; slot < layers.Length; slot++)
                     {
-                        if (most[slot] * part <= (isKnown ? least : widths)[slot]) continue;
+                        if (most[slot] * part <= (isKnown ? least : widths)[slot] || net.Exits.Contains(layers[slot])) continue;
                         (net.Layers, net.Widths, net.MinWidths, net.Wished) = ([layers[slot]], [most[slot] * part], [most[slot] * part], [most[slot]]);
                         if (Find(net, source, large.Where(o => !ReferenceEquals(o, source)).ToList(), 0, quiet: true) is { } way && way.Route.Vias.Count == 0 && (best is null || LengthOf(way.Route) < LengthOf(best))) best = way.Route;
                     }
