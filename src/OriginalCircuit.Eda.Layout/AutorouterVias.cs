@@ -23,9 +23,10 @@ public sealed partial class Autorouter
     // those that found a way only when they were smaller. Whether any changed.
     private static bool WidenVias(IPcbDocument board, HashSet<object> laid, RoutingOptions options)
     {
-        if (options.Amperes is not { } carried) return false;
+        if (options is { Amperes: null, Supplies: null }) return false;
         var rules = new BoardRules(board, options.DefaultClearance);
-        var small = laid.OfType<IPcbVia>().Select(v => (Via: v, Size: v.NetName is { } net && carried(net) is > 0 and var amperes ? ViaFor(rules, net, amperes, (v.Diameter, v.HoleSize)) : null))
+        var carried = ThroughVias(new LayoutBoard(board, rules), options);
+        var small = laid.OfType<IPcbVia>().Select(v => (Via: v, Size: carried(v) is > 0 and var amperes ? ViaFor(rules, v.NetName!, amperes, (v.Diameter, v.HoleSize)) : null))
             .Where(v => v.Size is not null).OrderBy(v => v.Via.Location.X).ThenBy(v => v.Via.Location.Y).ToList();
         if (small.Count == 0) return false;
         var probe = new ClearanceProbe(board);
@@ -55,11 +56,12 @@ public sealed partial class Autorouter
     // zones are to be poured, as what is on the other side is often one. Whether any were added.
     private static bool AddVias(IPcbDocument board, HashSet<object> laid, RoutingOptions options)
     {
-        if (options.Amperes is not { } carried) return false;
-        var known = laid.OfType<IPcbVia>().Where(v => v.NetName is { } net && carried(net) is > 0).OrderBy(v => v.Location.X).ThenBy(v => v.Location.Y).ToList();
+        if (options is { Amperes: null, Supplies: null }) return false;
+        var (layout, current) = (new LayoutBoard(board, new BoardRules(board, options.DefaultClearance)), new CurrentOptions());
+        var carried = ThroughVias(layout, options);
+        var known = laid.OfType<IPcbVia>().Where(v => carried(v) is > 0).OrderBy(v => v.Location.X).ThenBy(v => v.Location.Y).ToList();
         if (known.Count == 0) return false;
         var tracks = laid.OfType<IPcbTrack>().SelectMany(t => new[] { (At: t.Start, Track: t), (At: t.End, Track: t) }).ToLookup(t => t.At, t => t.Track);
-        var (layout, current) = (new LayoutBoard(board, new BoardRules(board, options.DefaultClearance)), new CurrentOptions());
         ViaStitcher? stitcher = null;
         var added = new List<IPcbVia>();
         foreach (var via in known)
@@ -68,7 +70,7 @@ public sealed partial class Autorouter
             var wide = tracks[via.Location].Where(t => Same(t.NetName, via.NetName)).GroupBy(t => t.Layer).Select(g => g.MaxBy(t => t.Width)!)
                 .MinBy(t => CurrentCheck.TrackCarries(layout, t.Width.ToRaw(), t.Layer, current));
             if (wide is null || wide.Width <= via.Diameter) continue;
-            var most = Math.Min(carried(via.NetName!)!.Value, CurrentCheck.TrackCarries(layout, wide.Width.ToRaw(), wide.Layer, current));
+            var most = Math.Min(carried(via)!.Value, CurrentCheck.TrackCarries(layout, wide.Width.ToRaw(), wide.Layer, current));
             var radius = wide.Width.ToRaw() / 2.0;
             var there = board.Vias.Count(v => Same(v.NetName, via.NetName) && Distance(Pt.Of(v.Location), Pt.Of(via.Location)) <= radius);
             // A tenth more is no reason for another.

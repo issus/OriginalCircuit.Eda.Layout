@@ -108,6 +108,12 @@ public sealed record ReportOptions
     /// <summary>The currents to check, in amperes, by net.</summary>
     public IReadOnlyDictionary<string, double> Currents { get; init; } = new Dictionary<string, double>();
 
+    /// <summary>
+    /// What flows on supplies and what each part draws of it, by net: <see cref="PowerTree.On"/> gives it from the schematics. Each
+    /// branch is checked for what is behind it, and not, as with <see cref="Currents"/>, for all of the net's.
+    /// </summary>
+    public IReadOnlyDictionary<string, NetCurrents> Supplies { get; init; } = new Dictionary<string, NetCurrents>();
+
     /// <summary>What is wrong with <see cref="Currents"/> on a board: a net that no part there is on, or no current at all.</summary>
     /// <param name="board">The board.</param>
     /// <returns>It in words; null when they can be checked.</returns>
@@ -205,6 +211,12 @@ public sealed class BoardReport
             foreach (var path in CurrentCheck.Run(board, net, current).Where(c => !c.IsEnough))
                 problems.Add(new BoardProblem(ProblemKind.Current, $"{path.Net} {path.From} {path.To}", $"{path.Net} carries {F(Math.Round(path.Capacity, 2))} A from {path.From} to {path.To}, not {F(current)}"
                     + (path.Limits.Count > 0 ? $": {path.Limits[0].Description}" : ""), path.Limits.Count > 0 ? path.Limits[0].At : null));
+
+        foreach (var supply in options.Supplies.Values.Where(s => !options.Currents.ContainsKey(s.Net)))
+            foreach (var neck in CurrentCheck.Supply(layout, supply, new CurrentOptions()))
+                problems.Add(new BoardProblem(ProblemKind.Current, $"{neck.Net} {string.Join(' ', neck.From)} {string.Join(' ', neck.Parts)}",
+                    $"{neck.Net} is to bring {F(Math.Round(neck.Needed, 2))} A from {string.Join(", ", neck.From)} to {string.Join(", ", neck.Parts.Take(5))}{(neck.Parts.Count > 5 ? $" and {neck.Parts.Count - 5} more" : "")}, and {F(Math.Round(neck.Capacity, 2))} A go through"
+                    + (neck.Limits.Count > 0 ? $" {neck.Limits[0].Description}{(neck.Limits.Count > 1 ? $" and {neck.Limits.Count - 1} more beside" : "")}" : ""), neck.Limits.Count > 0 ? neck.Limits[0].At : null));
 
         // A pad too near copper is among the clearances already.
         foreach (var f in new BoardPlacement(board).Check().Where(f => f.Kind is not (PlacementFindingKind.PadsTooNear or PlacementFindingKind.OnCopper or PlacementFindingKind.HolesTooNear or PlacementFindingKind.NearEdge)))

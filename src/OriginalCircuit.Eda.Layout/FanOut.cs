@@ -28,6 +28,9 @@ public sealed record FanOutOptions
     /// <summary>The currents of nets in amperes, where they are known: a large pad of such a net gets a via that carries it, where there is room for one.</summary>
     public Func<string, double?>? Amperes { get; init; }
 
+    /// <summary>What each part draws of nets, where that is known and <see cref="Amperes"/> does not tell of all of a net: a pad's via is then for what goes by that pad.</summary>
+    public Func<string, NetCurrents?>? Supplies { get; init; }
+
     /// <summary>
     /// How many vias' widths across a supply's pad has to be to get vias all over it, for its current and its heat, in place of one
     /// beside it. That is for <see cref="FanOut.Supplies"/>.
@@ -160,6 +163,8 @@ public static class FanOut
         var layout = probe.Board;
         var counts = board.Pads.Where(p => p.NetName is not null).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var islands = new Dictionary<string, List<List<CopperShape>>>(StringComparer.OrdinalIgnoreCase);
+        var currents = new Dictionary<string, PadCurrents?>(StringComparer.OrdinalIgnoreCase);
+        double? ByPad(IPcbPad pad, string net) => options.Supplies is null ? null : (currents.TryGetValue(net, out var known) ? known : currents[net] = PadCurrents.Of(board, options.Supplies(net)))?.At(pad);
         var tracks = new List<RoutedTrack>();
         var vias = new List<RoutedVia>();
         var refused = new List<RefusedPad>();
@@ -200,7 +205,7 @@ public static class FanOut
             {
                 var usual = layout.Rules.ViaToUse(net);
                 // Small ones, as of a ball grid, have only their share of it.
-                if (options.Amperes?.Invoke(net) is > 0 and var amperes && Math.Min(shape.MaxX - shape.MinX, shape.MaxY - shape.MinY) >= 2 * usual.Diameter.ToRaw()
+                if ((options.Amperes?.Invoke(net) ?? ByPad(pad, net)) is > 0 and var amperes && Math.Min(shape.MaxX - shape.MinX, shape.MaxY - shape.MinY) >= 2 * usual.Diameter.ToRaw()
                     && Autorouter.ViaFor(layout.Rules, net, amperes, usual) is { } large && LeadBy(pad, shape, at, net, large) is null) return null;
                 return LeadBy(pad, shape, at, net, usual);
             }

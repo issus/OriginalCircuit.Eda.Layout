@@ -114,6 +114,12 @@ public sealed record RoutingOptions
     public Func<string, double?>? Amperes { get; init; }
 
     /// <summary>
+    /// What flows on nets and what each part draws of it, where that is known and <see cref="Amperes"/> does not tell of all of a net:
+    /// <see cref="PowerTree.On"/> gives it. Each connection is then made for what is behind it, and no more.
+    /// </summary>
+    public Func<string, NetCurrents?>? Supplies { get; init; }
+
+    /// <summary>
     /// For <see cref="Autorouter.RouteAndPour"/>: whether to lead the pads of grounds and supplies down to their copper on other layers
     /// before anything else, as <see cref="FanOut.Supplies"/> does. Only of the nets that are routed.
     /// </summary>

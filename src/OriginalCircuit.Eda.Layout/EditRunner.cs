@@ -13,7 +13,7 @@ internal sealed class EditRunner
     private readonly IPcbDocument _board;
     private readonly Action<IReadOnlyList<IPcbZone>>? _pour;
     private readonly DesignIntent? _intent;
-    private readonly IReadOnlyDictionary<string, double> _amperes;
+    private readonly ReportOptions _told;
     private readonly IReadOnlyDictionary<int, LayerUse>? _uses;
     private readonly CancellationToken _cancellation;
     private IReadOnlyList<RoutingArea> _keepOff = [];       // where the power copper wants no other tracks
@@ -27,9 +27,9 @@ internal sealed class EditRunner
     private BoardPlacement? _placement;
     private Probe? _probe;
 
-    public EditRunner(IPcbDocument board, Action<IReadOnlyList<IPcbZone>>? pour, DesignIntent? intent, IReadOnlyDictionary<string, double> amperes, IReadOnlyDictionary<int, LayerUse>? uses, CancellationToken cancellation)
+    public EditRunner(IPcbDocument board, Action<IReadOnlyList<IPcbZone>>? pour, DesignIntent? intent, ReportOptions told, IReadOnlyDictionary<int, LayerUse>? uses, CancellationToken cancellation)
     {
-        (_board, _pour, _intent, _amperes, _uses, _cancellation) = (board, pour, intent, amperes, uses, cancellation);
+        (_board, _pour, _intent, _told, _uses, _cancellation) = (board, pour, intent, told, uses, cancellation);
         _fixed = board.GetCopper().Where(c => c.Component is not null || c.Zone is not null).Select(c => c.Source).ToHashSet<object>(ReferenceEqualityComparer.Instance);
         _copper = board.Layers.Where(l => l.IsCopper).ToList();
         (_poured, _zones) = (Copper(), Zones());
@@ -39,7 +39,9 @@ internal sealed class EditRunner
 
     private BoardPlacement Placement => _placement ??= new BoardPlacement(_board);
     private Probe Room => _probe ??= new Probe(_board);
-    private double? Current(string net) => _amperes.TryGetValue(net, out var amperes) ? amperes : null;
+    private double? Current(string net) => _told.Currents.TryGetValue(net, out var amperes) ? amperes : null;
+
+    private NetCurrents? Drawn(string net) => _told.Supplies.GetValueOrDefault(net);
 
     private void Changed() => (_placement, _probe) = (null, null);
 
@@ -390,7 +392,7 @@ internal sealed class EditRunner
         var usual = new PowerPlanOptions();
         var plan = PowerPlan.Make(_board, usual with
         {
-            Intent = _intent, LayerUses = _uses, Nets = only is null ? null : only.Contains, Width = a.MmOr("width") ?? usual.Width, Flood = a.Flag("flood", true), Amperes = Current,
+            Intent = _intent, LayerUses = _uses, Nets = only is null ? null : only.Contains, Width = a.MmOr("width") ?? usual.Width, Flood = a.Flag("flood", true), Amperes = Current, Supplies = Drawn,
         });
         plan.Apply(_board);
         _keepOff = plan.KeepOff;
@@ -413,7 +415,7 @@ internal sealed class EditRunner
     private string Routed(RoutingOptions options, int rounds)
     {
         var inPads = InPads();
-        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Amperes = Current, Areas = [.. options.Areas, .. _keepOff] }, rounds, null, _cancellation);
+        var results = Autorouter.RouteAndPour(_board, () => PourTouched(), options with { LayerUses = _uses, Amperes = Current, Supplies = Drawn, Areas = [.. options.Areas, .. _keepOff] }, rounds, null, _cancellation);
         Changed();
         if (InPads() - inPads is > 0 and var more) Notes.Add($"{more} of the vias stand in surface pads: those have to be filled and capped, which the board's maker has to be told");
         if (results.Count == 0) return "nothing could be routed";

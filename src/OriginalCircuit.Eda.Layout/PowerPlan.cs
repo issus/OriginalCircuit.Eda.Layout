@@ -51,6 +51,9 @@ public sealed record PowerPlanOptions
     /// <summary>A supply's current in amperes, for how wide its area has to be everywhere; null, or a null answer, for <see cref="Width"/>.</summary>
     public Func<string, double?>? Amperes { get; init; }
 
+    /// <summary>What flows on supplies as their parts state it, where <see cref="Amperes"/> does not tell. As not every part may have stated its own, no area gets narrower than <see cref="Width"/> for it.</summary>
+    public Func<string, NetCurrents?>? Supplies { get; init; }
+
     /// <summary>How wide an area is to be at its narrowest where the current is not told, where there is room.</summary>
     public Coord Width { get; init; } = Coord.FromMm(1.5);
 
@@ -188,7 +191,7 @@ public sealed class PowerPlan
         if (layers.Length == 0) return;
         var served = _board.Planes.Values.Concat(_board.Board.Zones.Where(z => z.Layers.Any(l => _uses.GetValueOrDefault(l) == LayerUse.Power)).Select(z => z.NetName).OfType<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var supplies = _board.Board.Pads.Where(p => p.NetName is { } n && _board.Rules.RoleOf(n) == NetRole.Power && IsAsked(n) && !served.Contains(n)).GroupBy(p => p.NetName!, StringComparer.OrdinalIgnoreCase)
-            .Where(g => _options.Amperes?.Invoke(g.Key) is not null
+            .Where(g => _options.Amperes?.Invoke(g.Key) is not null || WidthOf(g.Key, layers[0]) > _options.Width.ToRaw() + 1
                 || Math.Max((g.Max(p => p.Location.X) - g.Min(p => p.Location.X)).ToRaw(), (g.Max(p => p.Location.Y) - g.Min(p => p.Location.Y)).ToRaw()) >= _options.LeastSpan.ToRaw())
             .Select(g => g.Key).ToList();
         if (supplies.Count > 0) Divide(layers, supplies, PowerAreaUse.Supply);
@@ -236,7 +239,11 @@ public sealed class PowerPlan
     private const double ViaReach = 0.8;                            // how far from a pad its via may be, in millimetres
     private const double Square = LayoutBoard.Millimetre * LayoutBoard.Millimetre;
 
-    private double WidthOf(string net, int layer) => _options.Amperes?.Invoke(net) is { } amperes and > 0 ? CurrentCheck.WidthFor(_board, amperes, layer, _options.Current ?? new CurrentOptions()) : _options.Width.ToRaw();
+    private double WidthOf(string net, int layer)
+    {
+        double For(double amperes) => CurrentCheck.WidthFor(_board, amperes, layer, _options.Current ?? new CurrentOptions());
+        return _options.Amperes?.Invoke(net) is { } told and > 0 ? For(told) : _options.Supplies?.Invoke(net)?.Amperes is { } drawn and > 0 ? Math.Max(For(drawn), _options.Width.ToRaw()) : _options.Width.ToRaw();
+    }
 
     // Closes what no copper can be in: past the edge, in cutouts, keepouts and others' zones, and round others' copper and holes.
     private void Close(CopperShares shares, int slot, int layer, Pt low, Pt high, IReadOnlyDictionary<string, int> numbers)
@@ -399,7 +406,7 @@ public sealed class PowerPlan
         double Low(Func<Pt, double> of) => sides.Max(s => s.Min(a => a.Outer.Min(of)));
         double High(Func<Pt, double> of) => sides.Min(s => s.Max(a => a.Outer.Max(of)));
         var (x0, y0, x1, y1) = (Low(p => p.X), Low(p => p.Y), High(p => p.X), High(p => p.Y));
-        var most = Math.Max(_options.NodeVias, _options.Amperes?.Invoke(net) is { } amperes ? (int)Math.Ceiling(1.25 * amperes / CurrentCheck.ViaCarries(hole, _options.Current ?? new CurrentOptions())) : 0);
+        var most = Math.Max(_options.NodeVias, (_options.Amperes?.Invoke(net) ?? _options.Supplies?.Invoke(net)?.Amperes) is { } amperes ? (int)Math.Ceiling(1.25 * amperes / CurrentCheck.ViaCarries(hole, _options.Current ?? new CurrentOptions())) : 0);
 
         var best = new List<Pt>();
         foreach (var (px, py) in new[] { (0.0, 0.0), (0.5, 0.5), (0.5, 0.0), (0.0, 0.5) })

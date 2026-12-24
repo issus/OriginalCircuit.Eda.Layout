@@ -311,12 +311,12 @@ public sealed class DesignIntent
     /// <returns>Its net; null when it is on none.</returns>
     public INet? NetOf(INetPin pin) => _netOf.GetValueOrDefault(pin);
 
-    private PartKind KindOf(INetPin pin) => _partOf.TryGetValue(pin, out var part) ? _kinds[part] : PartKind.Other;
+    internal PartKind KindOf(INetPin pin) => _partOf.TryGetValue(pin, out var part) ? _kinds[part] : PartKind.Other;
 
     // The parts of a kind on a net.
     private IEnumerable<INetlistPart> On(INet net, PartKind kind) => net.Pins.Where(p => KindOf(p) == kind).Select(p => _partOf[p]).Distinct();
 
-    private List<INetPin> PinsOn(INetlistPart part, INet net) => part.Pins.Where(p => _netOf.GetValueOrDefault(p) == net).ToList();
+    internal List<INetPin> PinsOn(INetlistPart part, INet net) => part.Pins.Where(p => _netOf.GetValueOrDefault(p) == net).ToList();
 
     private bool IsGrounded(INetlistPart part) => _netsOf[part].Any(n => _roles[n] == NetRole.Ground);
 
@@ -331,6 +331,8 @@ public sealed class DesignIntent
     }
 
     // What a signal ends at.
+    internal IReadOnlyList<INet> NetsOf(INetlistPart part) => _netsOf[part];
+
     internal bool IsEnd(INetPin pin) => IsAnchor(pin) && !_across.ContainsKey(pin);
 
     // The pin a small part joins one of its pins to; null when it is in nothing's way.
@@ -351,7 +353,7 @@ public sealed class DesignIntent
     private bool IsSupply(INet net) => net.Directives.Any(d => d.Voltage is not null)
         || net.HasPowerSymbol && (PartKinds.VoltsOf(net.Name) is not null || net.Name.TrimStart('+', '-').StartsWith('V') || IsHeldUp(net));
 
-    private bool IsHeldUp(INet net) => On(net, PartKind.Capacitor).Any(IsGrounded);
+    internal bool IsHeldUp(INet net) => On(net, PartKind.Capacitor).Any(IsGrounded);
 
     private static double SheetDistance(INetPin a, INetPin b) => a.Sheet == b.Sheet
         ? Math.Sqrt(Math.Pow((a.Location.X - b.Location.X).ToMm(), 2) + Math.Pow((a.Location.Y - b.Location.Y).ToMm(), 2)) : double.MaxValue;
@@ -582,14 +584,11 @@ public sealed class DesignIntent
         {
             var capacitors = On(net, PartKind.Capacitor).Where(IsGrounded).ToList();
             var there = net.Pins.Where(IsAnchor).GroupBy(p => _partOf[p]).ToList();
-            var sources = made[net].Concat(there.Where(g => _kinds[g.Key] == PartKind.Chip && !taken.Contains((net, g.Key)) && (g.Any(IsOutput) || IsFedBack(net, g.Key))).Select(g => g.Key)).Distinct().ToList();
+            var sources = made[net].Concat(there.Where(g => _kinds[g.Key] == PartKind.Chip && !taken.Contains((net, g.Key)) && (g.Any(PartKinds.IsOutput) || IsFedBack(net, g.Key))).Select(g => g.Key)).Distinct().ToList();
             rails.Add(new SupplyRail(net, VoltsOf(net), sources,
                 there.Select(g => g.Key).Except(sources).ToList(), capacitors, capacitors.Sum(c => PartKinds.Farads(c) ?? 0)));
         }
         return rails.OrderByDescending(r => r.Farads).ThenBy(r => r.Net.Name, StringComparer.OrdinalIgnoreCase).ToList();
-
-        static bool IsOutput(INetPin pin) => pin.ElectricalType == PinElectricalType.PowerOut
-            || pin.PinName is { } n && n.TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9').ToUpperInvariant() is "OUT" or "VOUT" or "OUTP" or "OUTN" or "VREG";
     }
 
     private List<NetBundle> FindBundles(int least)

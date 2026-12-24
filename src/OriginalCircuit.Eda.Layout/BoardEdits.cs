@@ -97,6 +97,7 @@ public sealed class BoardEdits
     private readonly List<(Operation Operation, JsonElement Json)> _edits = [];
     private bool _pour = true;
     private JsonElement? _uses;       // the list itself, when it tells what layers are for
+    private Dictionary<string, double>? _loads;
 
     private BoardEdits()
     {
@@ -110,7 +111,8 @@ public sealed class BoardEdits
 
     /// <summary>
     /// Reads a list: an array of edits, each an object with a "do" and its fields, or an object with "edits" and, if wanted,
-    /// "currents" (amperes by net, to be checked, and for how wide supplies are), "layerUses" (what copper layers are for, where their
+    /// "currents" (amperes by net, to be checked, and for how wide supplies are), "loads" (amperes that parts draw, as "IC5.VDD", where
+    /// the schematics do not state them), "layerUses" (what copper layers are for, where their
     /// names do not tell: signal, highSpeed, ground or power) and "pour": false (to leave touched zones unpoured).
     /// </summary>
     /// <param name="json">The text. Comments are allowed.</param>
@@ -139,9 +141,12 @@ public sealed class BoardEdits
                     case "currents" when p.Value.ValueKind == JsonValueKind.Object && p.Value.EnumerateObject().All(c => c.Value.ValueKind == JsonValueKind.Number):
                         result.Report = new ReportOptions { Currents = p.Value.EnumerateObject().ToDictionary(c => c.Name, c => c.Value.GetDouble(), StringComparer.OrdinalIgnoreCase) };
                         break;
+                    case "loads" when p.Value.ValueKind == JsonValueKind.Object && p.Value.EnumerateObject().All(c => c.Value.ValueKind == JsonValueKind.Number):
+                        result._loads = p.Value.EnumerateObject().ToDictionary(c => c.Name, c => c.Value.GetDouble(), StringComparer.OrdinalIgnoreCase);
+                        break;
                     case "layerUses" when p.Value.ValueKind == JsonValueKind.Object: result._uses = root; break;
                     case "pour" when p.Value.ValueKind is JsonValueKind.True or JsonValueKind.False: result._pour = p.Value.GetBoolean(); break;
-                    default: throw new EditException($"\"{p.Name}\" is not understood: a list has \"edits\", \"currents\" ({{\"5V\": 3}}), \"layerUses\" ({{\"L2\": \"ground\"}}) and \"pour\" (true or false)");
+                    default: throw new EditException($"\"{p.Name}\" is not understood: a list has \"edits\", \"currents\" ({{\"5V\": 3}}), \"loads\" ({{\"IC5.VDD\": 0.5}}), \"layerUses\" ({{\"L2\": \"ground\"}}) and \"pour\" (true or false)");
                 }
             list = root.TryGetProperty("edits", out var edits) ? edits : throw new EditException("The list has no \"edits\"");
         }
@@ -168,7 +173,7 @@ public sealed class BoardEdits
     /// </summary>
     /// <param name="board">The board.</param>
     /// <param name="pour">Pours the zones given, in that order, in place of their earlier copper: the format's library does that. Null when it cannot.</param>
-    /// <param name="intent">What the schematics tell, for "place", "power" and "route"; null when there are none.</param>
+    /// <param name="intent">What the schematics tell, for "place", "power" and "route", and of what parts draw; null when there are none.</param>
     /// <param name="cancellationToken">Stops the work.</param>
     /// <returns>What was done, and what it made better and worse.</returns>
     /// <exception cref="EditException">The list tells what a layer is for, or what a net carries, that the board does not have.</exception>
@@ -176,8 +181,13 @@ public sealed class BoardEdits
     {
         ArgumentNullException.ThrowIfNull(board);
         if (Report.WrongCurrent(board) is { } wrong) throw new EditException(wrong);
-        var before = BoardReport.Of(board, Report);
-        var runner = new EditRunner(board, pour, intent, Report.Currents, _uses is { } told ? new EditArguments(told, board).LayerUses("layerUses") : null, cancellationToken);
+        var report = Report;
+        if (intent is null && _loads is not null) throw new EditException("\"loads\" are of parts in the schematics, and no schematics are given");
+        if (intent is not null)
+            try { report = Report with { Supplies = PowerTree.Read(intent, new PowerTreeOptions { Loads = _loads ?? [] }).On(board) }; }
+            catch (ArgumentException e) { throw new EditException(e.Message); }
+        var before = BoardReport.Of(board, report);
+        var runner = new EditRunner(board, pour, intent, report, _uses is { } told ? new EditArguments(told, board).LayerUses("layerUses") : null, cancellationToken);
         var done = new List<EditOutcome>();
         foreach (var (operation, json) in _edits)
         {
@@ -196,6 +206,6 @@ public sealed class BoardEdits
         }
         runner.Notes.Clear();
         if (_pour && runner.PourTouched() is { } poured) done.Add(new EditOutcome(done.Count + 1, "pour", true, poured, runner.Notes.ToList()));
-        return new EditRun(done, BoardComparison.Between(before, BoardReport.Of(board, Report)));
+        return new EditRun(done, BoardComparison.Between(before, BoardReport.Of(board, report)));
     }
 }

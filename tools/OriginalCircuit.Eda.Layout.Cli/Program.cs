@@ -19,17 +19,20 @@ const string Usage = """
       eda-layout plan <board>                                Where its nets would run, and where there is no room
       eda-layout intent <project>                            What the schematics tell of how parts belong together
       eda-layout rules <board> --project <project>           The design rules its schematics ask for and it lacks
+      eda-layout currents <project>                          What flows in its supplies, by what the parts state that they draw
       eda-layout show <board> --net|--part|--area|--at <x>   What is there: nets, parts, or copper in [x1,y1,x2,y2] or round x,y
       eda-layout draw <board> --out <folder or .png>         Pictures of it, zones and all, to see whether it looks right
       eda-layout channels <board>                            The parts of the design that are there several times
       eda-layout ops                                         The edits there are, and their fields
 
-      --project <p>     (try, apply, plan) The project with the schematics, by which parts are placed and power is laid out
+      --project <p>     (check, try, apply, plan) The project with the schematics, by which parts are placed and power is laid out,
+                        and which state what parts draw
       --afresh          (plan) As though nothing were routed yet, and not only what is open
       --json            The result as JSON
       --each <n>        How many of anything to list (12)
       --currents <l>    Currents to check the copper for, in amperes: 5V=3,12V=1.5
-      --volts <l>       (rules) Voltages the schematics do not give: VBATT=50
+      --loads <l>       (check, currents) What parts draw, in amperes, where the schematics do not state it: IC5.VDD=0.5,J3=2
+      --volts <l>       (check, currents, rules) Voltages the schematics do not give: VBATT=50
       --parts <l>       (rules) What is at parts whose pins do not tell it: J5=USB3,IC2=none
       --library <f>     (rules) Interfaces to know besides those there are, a JSON file
       --narrowest <mm>  (rules) The least track to work out for an impedance (0.1)
@@ -59,6 +62,7 @@ try
         "plan" => await Plan(a),
         "intent" => await Intent(a),
         "rules" => await Rules(a),
+        "currents" => await Flows(a),
         "show" => await Show(a),
         "draw" => await Pictures.Draw(a),
         "channels" => await Channels(a),
@@ -86,9 +90,12 @@ static int Say(string text, int code)
 
 static async Task<int> Check(Arguments a)
 {
-    a.Allow(1, "against", "json", "each", "currents");
+    a.Allow(1, "against", "json", "each", "currents", "project", "loads", "volts");
     var options = new ReportOptions { Currents = a.Currents() };
+    if (a.Value("project") is null && (a.Has("loads") || a.Has("volts"))) throw new UsageException("--loads and --volts need --project, the schematics the parts are in");
+    var tree = a.Value("project") is { } project ? await Tree(a, project) : null;
     var file = await BoardFile.Open(a.Files[0]);
+    if (tree is not null) options = options with { Supplies = tree.On(file.Board) };
     foreach (var p in file.Problems) Console.Error.WriteLine(p);
     if (options.WrongCurrent(file.Board) is { } wrong) throw new UsageException(wrong);
     var report = BoardReport.Of(file.Board, options);
@@ -214,6 +221,27 @@ static async Task<int> Rules(Arguments a)
             Changed = plan.Changed.Select(r => new { r.Name, Limit = RulePlan.Describe(r), r.Comment }), Remarks = plan.Remarks.Select(r => new { r.Subject, r.Message, Question = r.IsQuestion }),
         }), 0);
     return Say(plan.ToText(a.Each) + (plan.IsDone ? "" : "Nothing was changed: the edit {\"do\": \"rules\"} gives them to the board."), 0);
+}
+
+static async Task<PowerTree> Tree(Arguments a, string project)
+{
+    try { return PowerTree.Read(await BoardFile.Intent(project), new PowerTreeOptions { Loads = a.Amounts("loads"), Volts = a.Has("volts") ? a.Amounts("volts") : new Dictionary<string, double>() }); }
+    catch (ArgumentException e) { throw new UsageException(e.Message.TrimEnd('.')); }
+}
+
+static async Task<int> Flows(Arguments a)
+{
+    a.Allow(1, "json", "each", "loads", "volts");
+    var tree = await Tree(a, a.Files[0]);
+    if (!a.Json) return Say(tree.ToText(a.Each), 0);
+    return Say(Json.Of(new
+    {
+        Supplies = tree.Flows.Select(f => new
+        {
+            Net = f.Net.Name, f.Volts, f.Amperes, From = f.From.Select(p => p.Designator), To = f.To.Select(t => new { Part = t.Part.Designator, t.Amperes, t.Origin, t.Reason }), f.Rest, Untold = f.Untold.Select(p => p.Designator),
+        }),
+        Remarks = tree.Remarks.Select(r => new { r.Subject, r.Message, Question = r.IsQuestion }),
+    }), 0);
 }
 
 static async Task<int> Channels(Arguments a)

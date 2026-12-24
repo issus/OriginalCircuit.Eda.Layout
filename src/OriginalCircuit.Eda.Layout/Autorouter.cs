@@ -39,6 +39,7 @@ public sealed partial class Autorouter
         public List<object>? Originals { get; init; }   // when it was on the board already: the tracks and vias it is
         public Pt[]? Ends { get; init; }   // of a pair's side-by-side part: the only places to join it at
         public double Coupled { get; set; }   // how much of it runs beside the other of its pair
+        public double? Amperes { get; set; }  // what is behind it, where that is known
         public bool IsTrunk { get; set; }     // whether it joins large pieces of a net that carries much, and is as wide as there is room for
     }
 
@@ -47,13 +48,13 @@ public sealed partial class Autorouter
     {
         public required string Net { get; init; }
         public required int[] Layers { get; set; }                  // the layers it may be routed on
-        public required double[] Widths { get; set; }               // the width on each
-        public required double[] MinWidths { get; set; }
+        public double[] Widths { get; set; } = [];                  // the width on each
+        public double[] MinWidths { get; set; } = [];
         public double[]? Wished { get; set; }                       // what to make it where there is room in the end, if more
-        public required Coord ViaDiameter { get; set; }
-        public required Coord ViaHole { get; set; }
+        public Coord ViaDiameter { get; set; }
+        public Coord ViaHole { get; set; }
         public double[]? Needed { get; set; }                       // how wide it has to be for its current, where that is known: a place too narrow is a fault and no blemish
-        public (Coord Diameter, Coord Hole)? LeastVia { get; init; }    // where one large enough for its current finds no way
+        public (Coord Diameter, Coord Hole)? LeastVia { get; set; }    // where one large enough for its current finds no way
         public List<Wiring> Routes { get; } = [];
         public List<List<CopperShape>> Islands { get; set; } = [];
         public Dictionary<object, RoutingFailure> Failures { get; } = new(ReferenceEqualityComparer.Instance);   // by a pad of the piece that could not be joined
@@ -63,6 +64,12 @@ public sealed partial class Autorouter
         public BusPlan? Bus { get; set; }
         public bool IsFast { get; init; }
         public bool Carries => Needed is not null;
+        public IReadOnlyDictionary<int, UsualTrack> Usual { get; init; } = new Dictionary<int, UsualTrack>();   // by layer, whatever it carries
+        public (Coord Diameter, Coord Hole) UsualVia { get; init; }
+        public bool IsSupply { get; init; }
+        public bool IsGiven { get; init; }                         // whether its width was asked for
+        public bool IsHeavy { get; set; }                          // whether any of it has to be wide for its current
+        public PadCurrents? Currents { get; init; }                // what each of its pads takes, where that is known: its connections are then not all alike
         public List<List<CopperShape>>? Chain { get; set; }         // its pads in the order they are to be joined in, one after another
     }
 
@@ -82,10 +89,10 @@ public sealed partial class Autorouter
             IPcbVia v => Asked(v.NetName) && v.StartLayer == copper[0] && v.EndLayer == copper[^1] && _options.MayMove!(o),
             _ => false,
         };
+        _document = board;
         _board = new LayoutBoard(board, _rules, _options.MayMove is null ? null : Movable);
         if (_board.Signal.Length == 0) throw new ArgumentException("The board has no signal layer to route on.", nameof(board));
         _uses = LayerUses.Read(board, _options.LayerUses);
-        _document = board;
         _layers = _options.Layers is { } asked ? _board.Signal.Where(asked.Contains).ToArray() : UsableLayers();
 
         foreach (var net in _board.ByNet.Select(g => g.Key).Where(n => _options.Nets is null || _options.Nets.Contains(n, StringComparer.OrdinalIgnoreCase)).Order(StringComparer.OrdinalIgnoreCase))
@@ -133,9 +140,10 @@ public sealed partial class Autorouter
         var layers = new List<(int Layer, double Width, double Min)>();
         var asked = _options.ForNet?.Invoke(net);
         // A supply whose current has nothing but tracks to go by.
-        var isSupply = _rules.RoleOf(net) is NetRole.Power or NetRole.Ground || _options.Amperes?.Invoke(net) is > 0;
+        var whole = _options.Amperes?.Invoke(net);
+        var currents = whole is null ? PadCurrents.Of(_document, _options.Supplies?.Invoke(net)) : null;
+        var isSupply = _rules.RoleOf(net) is NetRole.Power or NetRole.Ground || whole is > 0 || currents is not null;
         var tracksOnly = isSupply && !_board.Planes.ContainsValue(net) && !_document.Zones.Any(z => string.Equals(z.NetName, net, StringComparison.OrdinalIgnoreCase));
-        double? Needs(int layer) => asked?.Width is null && CurrentWidth(net, layer) is { } carries ? Math.Min(Math.Min(carries, 4.0 * _options.SupplyWidth.ToRaw()), _rules.TrackWidth(net, layer)?.Max.ToRaw() ?? double.PositiveInfinity) : null;
         foreach (var layer in ((asked?.Layers ?? _options.Buses.FirstOrDefault(b => b.Nets.Contains(net, StringComparer.OrdinalIgnoreCase))?.Layers) is { } own ? _board.Signal.Where(own.Contains) : _layers).Where(l => _rules.MayRoute(net, l)))
         {
             if (_rules.PairGap(net, layer)?.Width is { } side) layers.Add((layer, side.Preferred.ToRaw(), side.Min.ToRaw()));
@@ -155,17 +163,16 @@ public sealed partial class Autorouter
         }
         // Layers for supplies are for supplies, unless they are all there is.
         if (asked?.Layers is null && _options.Layers is null && !isSupply && layers.Any(l => _uses[l.Layer] != LayerUse.Power)) layers.RemoveAll(l => _uses[l.Layer] == LayerUse.Power);
-        double AsWide(int layer) => isSupply ? Math.Max(_options.SupplyWidth.ToRaw(), Needs(layer) ?? 0) : 0;
-        if (layers.Count > 0 && layers.All(l => Needs(l.Layer) is not null)) layers = layers.Select(l => (l.Layer, Math.Max(l.Width, Needs(l.Layer)!.Value), l.Min)).ToList();
-        var usual = _rules.ViaToUse(net, _options.DefaultViaDiameter, _options.DefaultViaHole);
-        var (diameter, hole) = _options.Amperes?.Invoke(net) is > 0 and var amperes ? ViaFor(_rules, net, amperes, usual) ?? usual : usual;
-        return new NetPlan
+        var plan = new NetPlan
         {
-            Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Widths = layers.Select(l => l.Width).ToArray(), MinWidths = layers.Select(l => l.Min).ToArray(),
-            Wished = layers.Select(l => asked?.Width is not null ? l.Width : Math.Max(l.Width, Math.Min(AsWide(l.Layer), _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity))).ToArray(),
-            ViaDiameter = diameter, ViaHole = hole, Turn = asked?.Order ?? 0, IsFast = _rules.IsFast(net), LeastVia = hole > usual.Hole ? usual : null,
-            Needed = layers.Count > 0 && layers.All(l => Needs(l.Layer) is not null) ? layers.Select(l => Needs(l.Layer)!.Value).ToArray() : null,
+            Net = net, Layers = layers.Select(l => l.Layer).ToArray(), Turn = asked?.Order ?? 0, IsFast = _rules.IsFast(net), IsSupply = isSupply, IsGiven = asked?.Width is not null, Currents = currents,
+            Usual = layers.ToDictionary(l => l.Layer, l => new UsualTrack(l.Width, l.Min, _rules.TrackWidth(net, l.Layer)?.Max.ToRaw() ?? double.PositiveInfinity)),
+            UsualVia = _rules.ViaToUse(net, _options.DefaultViaDiameter, _options.DefaultViaHole),
         };
+        Carry(plan, currents?.All ?? whole);
+        plan.IsHeavy = plan.Carries;
+        if (currents is not null) Carry(plan, null);
+        return plan;
     }
 
     /// <summary>Routes the board. Nothing is added to it: see <see cref="RoutingResult.Apply"/>.</summary>
@@ -230,8 +237,8 @@ public sealed partial class Autorouter
             RouteLed(led, Until(0.3), progress, nets => Negotiate(0.3, nets));
             // What is slow goes round those, unless that leaves something open, and round what carries a current that is known.
             _settled = led.Concat(work.Where(n => n.Pair is not null && n.IsFast)).Select(n => n.Net).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            Negotiate(0.33, work.Where(n => n is { Carries: true, IsFast: false, Pair: null, Bus: null }));
-            _settled.UnionWith(work.Where(n => n.Carries).Select(n => n.Net));
+            Negotiate(0.33, work.Where(n => n is { IsHeavy: true, IsFast: false, Pair: null, Bus: null }));
+            _settled.UnionWith(work.Where(n => n.IsHeavy).Select(n => n.Net));
             Negotiate(0.35, work.Where(GoesOnGrid));
             RouteBands(work, Until(0.4), progress, relay: false);
             // What is left may fit without moving anything. If not, what is there is only given up for something better.
@@ -469,7 +476,7 @@ public sealed partial class Autorouter
         int unjoined = int.MaxValue, vain = 0;
         // Down to the planes first. What stands in the way of a signal there may move like any other track.
         if (options.DropSupplies)
-            laid.UnionWith(FanOut.Supplies(board, new FanOutOptions { ViaInPad = options.ViaInPad, SupplyWidth = options.SupplyWidth, Amperes = options.Amperes, Pads = p => options.Nets?.Contains(p.NetName!, StringComparer.OrdinalIgnoreCase) != false }).Apply(board));
+            laid.UnionWith(FanOut.Supplies(board, new FanOutOptions { ViaInPad = options.ViaInPad, SupplyWidth = options.SupplyWidth, Amperes = options.Amperes, Supplies = options.Supplies, Pads = p => options.Nets?.Contains(p.NetName!, StringComparer.OrdinalIgnoreCase) != false }).Apply(board));
         Centre();
         pour();
         // One plan for all rounds, or what one laid by it the next would move.
@@ -577,7 +584,11 @@ public sealed partial class Autorouter
         }
     }
 
-    private double Narrow(Wiring route) => route.Runs.Sum(run => run.Points.Zip(run.Points.Skip(1)).Sum(s => Narrow(route.Net, run.Layer, run.Width, s.First, s.Second)));
+    private double Narrow(Wiring route)
+    {
+        using var _ = Carrying(route.Net, route.Amperes);
+        return route.Runs.Sum(run => run.Points.Zip(run.Points.Skip(1)).Sum(s => Narrow(route.Net, run.Layer, run.Width, s.First, s.Second)));
+    }
 
     private const double WorthAnother = 1.5;        // how dear, in millimetres, the places a route runs through must be for it to look for others
 
@@ -630,9 +641,13 @@ public sealed partial class Autorouter
         {
             var open = Open(net);
             if (open.Count < 2) return;
-            var source = open.Where(i => !i.Any(s => net.Failures.ContainsKey(s.Source))).OrderBy(i => i.Any(s => s.Kind == PcbScopeTest.Zone)).ThenBy(i => i.Count).FirstOrDefault();
+            // From what draws to what brings: what is behind a piece is then known.
+            var source = open.Where(i => !i.Any(s => net.Failures.ContainsKey(s.Source))).OrderBy(i => i.Any(s => s.Kind == PcbScopeTest.Zone)).ThenBy(i => net.Currents?.Brings(i) == true).ThenByDescending(i => HeavyDraw(net, i)).ThenBy(i => i.Count).FirstOrDefault();
             if (source is null || open.Count(i => !ReferenceEquals(i, source)) == 0) return;
             var others = net.Islands.Where(i => !ReferenceEquals(i, source) && (i.Any(s => s.Source is IPcbPad) || i.Any(s => s.Kind == PcbScopeTest.Zone))).ToList();
+            // What draws much goes to where that comes from, and not by way of what lies nearer and draws little.
+            if (HeavyDraw(net, source) > 0 && others.Where(o => net.Currents!.Brings(o) || o.Any(s => s.Kind == PcbScopeTest.Zone)).ToList() is { Count: > 0 } bringing && bringing.Count < others.Count
+                && Connect(net, source, bringing, congestion, quiet: true)) continue;
             if (Connect(net, source, others, congestion)) continue;
             // Two pieces that cannot be joined are one failure, not two.
             if (open.Count == 2 && net.Failures.Count > 0 && open.Any(i => i.Any(s => net.Failures.ContainsKey(s.Source)))) return;
@@ -641,7 +656,10 @@ public sealed partial class Autorouter
 
     private bool Connect(NetPlan net, List<CopperShape> source, List<List<CopperShape>> others, float congestion, bool quiet = false)
     {
+        var amperes = net.Currents?.Between(source, others.SelectMany(o => o));
+        using var _ = Carrying(net, amperes);
         if ((Firmly() ?? Find(net, source, others, congestion, quiet)) is not { } found) return false;
+        found.Route.Amperes = amperes;
         Add(found.Route);
         // The way there may touch other pieces of the net as well.
         foreach (var touched in found.Touched) net.Islands.Remove(touched);
@@ -1080,6 +1098,7 @@ public sealed partial class Autorouter
     {
         foreach (var route in net.Routes.Where(r => r.Ends is null && r.Originals is null).ToList())
         {
+            using var _ = Carrying(net, route.Amperes);
             var before = route.Runs.Select(r => r.Points).ToList();
             var after = route.Runs.Select(r => Shorten(net, r.Layer, r.Points, r.Width)).ToList();
             if (before.Zip(after).All(p => p.First.Count == p.Second.Count)) continue;
@@ -1096,11 +1115,14 @@ public sealed partial class Autorouter
         if (net.Pair is not null) return;
         foreach (var route in net.Routes.Where(r => r.Originals is null && r.Ends is null).ToList())
         {
+            // What was laid since may be behind it too.
+            if (net.Currents is not null) route.Amperes = Behind(route) ?? route.Amperes;
+            using var _ = Carrying(net, route.Amperes);
             var runs = new List<(int Layer, List<Pt> Points, double Width)>();
             foreach (var run in route.Runs)
             {
                 var slot = Array.IndexOf(net.Layers, run.Layer);
-                var wide = slot < 0 ? 0 : route.IsTrunk ? TrunkWidth(net, run.Layer) : net.Wished?[slot] ?? net.Widths[slot];
+                var wide = slot < 0 ? 0 : route.IsTrunk ? TrunkWidth(net, run.Layer, route.Amperes) : net.Wished?[slot] ?? net.Widths[slot];
                 if (run.Width >= wide - 1) { runs.Add(run); continue; }
                 var pieces = run.Points.Zip(run.Points.Skip(1)).Select(s => (A: s.First, B: s.Second, run.Width)).ToList();
                 for (var width = wide; width >= wide - 1 || width > 1.4 * run.Width; width /= 2)
@@ -1109,13 +1131,13 @@ public sealed partial class Autorouter
                     foreach (var p in pieces)
                         if (p.Width > run.Width) parted.Add(p);
                         else Part(parted, p.A, p.B, width);
-                    // A wide bit too short to matter only makes the track ragged.
+                    // A wide bit too short to matter only makes the track ragged. For a current that is known, less is too short.
                     for (var i = 0; i < parted.Count;)
                     {
                         var j = i;
                         double length = 0;
                         for (; j < parted.Count && parted[j].Width >= width == parted[i].Width >= width; j++) length += Distance(parted[j].A, parted[j].B);
-                        if (parted[i].Width >= width && length < (j - i < parted.Count ? 3 : 2) * width) for (var k = i; k < j; k++) if (parted[k].Width == width) parted[k] = parted[k] with { Width = run.Width };
+                        if (parted[i].Width >= width && length < (j - i < parted.Count ? net.Carries ? 1 : 3 : net.Carries ? 0 : 2) * width) for (var k = i; k < j; k++) if (parted[k].Width == width) parted[k] = parted[k] with { Width = run.Width };
                         i = j;
                     }
                     pieces = parted;

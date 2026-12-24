@@ -15,26 +15,16 @@ internal sealed partial class RulePlanner
     private readonly BoardRules _rules;
     private readonly List<PcbLayerInfo> _copper;
     private readonly Dictionary<Type, List<PcbDesignRule>> _order = [];       // of each kind, the board's rules and the new ones as they will stand
-    private readonly Dictionary<INet, string> _nameOf = [];
+    private readonly Dictionary<INet, string> _nameOf;
     private readonly Dictionary<string, INet> _netOf = new(StringComparer.OrdinalIgnoreCase);
 
     public RulePlanner(IPcbDocument board, DesignIntent intent, RulePlanOptions options)
     {
         (_board, _intent, _options, _rules) = (board, intent, options, new BoardRules(board));
         _copper = board.Layers.Where(l => l.IsCopper).ToList();
-        // The board may call a net otherwise than the schematics do; the pads on it tell.
-        var pads = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var part in board.Components)
-            foreach (var pad in part.Pads.Where(p => p.NetName is not null)) pads.TryAdd($"{part.Designator}-{pad.Designator}", pad.NetName!);
-        var names = board.Nets.Select(n => n.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _nameOf = BoardNames.Of(board, intent.Netlist);
         foreach (var net in intent.Netlist.Nets)
-        {
-            var name = net.Pins.Select(p => pads.GetValueOrDefault($"{p.Designator}-{p.PinDesignator}")).OfType<string>().GroupBy(n => n, StringComparer.OrdinalIgnoreCase).MaxBy(g => g.Count())?.Key
-                ?? (names.Contains(net.Name) ? net.Name : null);
-            if (name is null) continue;
-            _nameOf[net] = name;
-            _netOf.TryAdd(name, net);
-        }
+            if (_nameOf.TryGetValue(net, out var name)) _netOf.TryAdd(name, net);
     }
 
     public List<PcbClass> Classes { get; } = [];

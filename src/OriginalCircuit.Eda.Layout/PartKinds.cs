@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using OriginalCircuit.Eda.Enums;
 using OriginalCircuit.Eda.Models.Nets;
 using OriginalCircuit.Eda.Primitives;
 
@@ -138,6 +139,23 @@ public static partial class PartKinds
     }
 
     // The pins of a transistor: which end is which matters where two make a half bridge.
+    // A pin a regulator gives its voltage at.
+    internal static bool IsOutput(INetPin pin) => pin.ElectricalType == PinElectricalType.PowerOut
+        || pin.PinName is { } n && n.TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9').ToUpperInvariant() is "OUT" or "VOUT" or "OUTP" or "OUTN" or "VREG" or "VO" or "REFOUT";
+
+    // Currents in amperes: the largest the text has, with its unit, or a number alone.
+    internal static double? Amperes(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (double.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var alone)) return alone >= 0 ? alone : null;
+        var found = AmpereText().Matches(text).Select(m => double.Parse(m.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture)
+            * m.Groups[2].Value switch { "n" => 1e-9, "u" or "\xB5" or "\x3BC" => 1e-6, "m" => 1e-3, _ => 1 }).ToList();
+        return found.Count == 0 ? null : found.Max();
+    }
+
+    [GeneratedRegex(@"(\d+(?:[.,]\d+)?)\s*([numµμ]?)A(?![a-z0-9])")]
+    private static partial Regex AmpereText();
+
     internal static bool IsDrain(INetPin pin) => pin.PinName is { } n && (n.Equals("D", StringComparison.OrdinalIgnoreCase) || n.StartsWith("DRAIN", StringComparison.OrdinalIgnoreCase));
 
     internal static bool IsSource(INetPin pin) => pin.PinName is { } n && (n.Equals("S", StringComparison.OrdinalIgnoreCase) || n.StartsWith("SOURCE", StringComparison.OrdinalIgnoreCase));
