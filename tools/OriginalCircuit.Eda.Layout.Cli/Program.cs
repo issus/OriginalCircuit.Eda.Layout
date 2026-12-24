@@ -164,7 +164,7 @@ static async Task<int> Plan(Arguments a)
     if (plan.Ways.Count == 0 && !a.Has("afresh")) return Say("Everything is joined: --afresh plans it as though nothing were routed.", 0);
     Console.WriteLine($"{plan.Ways.Count} nets, {plan.Length.ToMm():0} mm with {plan.Vias} vias{(plan.TightSpots.Count == 0 && plan.Cut.Count == 0 ? "; all of it fits" : "")}");
     if (plan.Cut.Count > 0) Console.WriteLine($"No way at all for {string.Join(", ", plan.Cut.Take(a.Each))}{(plan.Cut.Count > a.Each ? $" and {plan.Cut.Count - a.Each} more" : "")}");
-    foreach (var s in plan.TightSpots.Take(a.Each)) Console.WriteLine($"Tight at {At(s.At)[0]:0.##}, {At(s.At)[1]:0.##} on {Layer(s.Layer)}: {s.Wanted:0.#} tracks want through where {s.Room:0.#} fit{(s.Near.Count > 0 ? $", by {string.Join(", ", s.Near.Take(4))}" : "")}: {string.Join(", ", s.Nets.Take(6))}");
+    foreach (var s in plan.TightSpots.Take(a.Each)) Console.WriteLine($"Tight at {At(s.At)[0]:0.##}, {At(s.At)[1]:0.##} on {Layer(s.Layer)}: {s.Wanted:0.#} tracks want through where {s.Room:0.#} fit{(s.Near.Count > 0 ? $", by {string.Join(", ", s.Near.Take(4))}" : "")}{(s.Nets.Count > 0 ? $": {string.Join(", ", s.Nets.Take(6))}" : "")}");
     if (plan.TightSpots.Count > a.Each) Console.WriteLine($"… and {plan.TightSpots.Count - a.Each} more tight places");
     return 0;
 }
