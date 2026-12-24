@@ -85,6 +85,7 @@ public sealed class BoardEdits
         new("deleteZone", "name", "Removes a zone and its copper.", (r, a) => r.DeleteZone(a)),
         new("pour", "zones? all?", "Pours the zones the edits have touched, those named, or \"all\". What has been touched is poured at the end in any case.", (r, a) => r.PourZones(a)),
         new("padNet", "pad net", "Puts a pad on another net. The schematic has to follow.", (r, a) => r.PadNet(a)),
+        new("rules", "voltages? volts? replace?", "Gives the board the design rules its schematics ask for: clearances for the voltages of nets. \"volts\": {\"VBATT\": 50} tells what they do not. Rules the board has stay as they are, unless \"replace\" gives those of the same name what they would have now.", (r, a) => r.Rules(a)),
         new("rule", "name clearance? width? gap? tolerance? delay? length? uncoupled?", "Changes a design rule's limit. Widths, gaps and lengths are [least, usual, most] or [least, most].", (r, a) => r.Rule(a)),
         new("addRule", "name nets? class? clearance? width? tolerance? delay? length? priority?", "Adds a design rule for nets, a net class or everything.", (r, a) => r.AddRule(a)),
         new("removeRule", "name", "Removes a design rule.", (r, a) => r.RemoveRule(a)),

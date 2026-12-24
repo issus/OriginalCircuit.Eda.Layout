@@ -169,6 +169,19 @@ public sealed class DesignIntent
         }
         foreach (var net in list.Nets) _roles[net] = options.Role?.Invoke(net) ?? (IsGround(net) ? NetRole.Ground : NetRole.Signal);
         foreach (var net in list.Nets.Where(n => _roles[n] == NetRole.Signal && options.Role?.Invoke(n) is null && IsSupply(n)).ToList()) _roles[net] = NetRole.Power;
+        // What is behind a fuse, or behind an inductor and held up by a capacitor, is a supply as well.
+        var joins = list.Parts.Where(p => _netsOf[p].Count == 2 && (_kinds[p] == PartKind.Inductor || PartKinds.IsFuse(p))).ToList();
+        for (var more = true; more;)
+        {
+            more = false;
+            foreach (var part in joins)
+                foreach (var (from, to) in new[] { (_netsOf[part][0], _netsOf[part][1]), (_netsOf[part][1], _netsOf[part][0]) })
+                    if (_roles[from] == NetRole.Power && _roles[to] == NetRole.Signal && options.Role?.Invoke(to) is null && (_kinds[part] != PartKind.Inductor || IsHeldUp(to)))
+                    {
+                        _roles[to] = NetRole.Power;
+                        more = true;
+                    }
+        }
 
         Loops = FindLoops();
         Attachments = FindAttachments(options);
@@ -207,6 +220,87 @@ public sealed class DesignIntent
     /// <param name="net">The net, of the design read.</param>
     /// <returns>Its role.</returns>
     public NetRole RoleOf(INet net) => _roles.GetValueOrDefault(net);
+
+    /// <summary>The netlist it was read from.</summary>
+    public INetlist Netlist => _list;
+
+    /// <summary>
+    /// The voltages a net goes between, against ground: twice the same for a steady one. A supply's is what its directive or its name
+    /// gives; a net that switches between a supply and ground has both; what an inductor or a fuse joins to a steady one has the same.
+    /// </summary>
+    /// <param name="net">The net, of the design read.</param>
+    /// <returns>The lowest and the highest; null when the schematics do not tell.</returns>
+    public (double Low, double High)? VoltageOf(INet net) => (_volts ??= Voltages(new Dictionary<INet, double>())).TryGetValue(net, out var range) ? range : null;
+
+    private Dictionary<INet, (double Low, double High)>? _volts;
+
+    private Dictionary<INet, INet>? _riding;
+
+    /// <summary>
+    /// The nets that ride on one that swings, with the net they ride on: what a bootstrap capacitor holds above it, and the gate of the
+    /// transistor that pulls it up. They go as high as it does and stay near it.
+    /// </summary>
+    public IReadOnlyDictionary<INet, INet> Riding => _riding ??= FindRiding();
+
+    private Dictionary<INet, INet> FindRiding()
+    {
+        var riding = new Dictionary<INet, INet>();
+        foreach (var loop in Loops)
+        {
+            bool IsFree(INet? net) => net is not null && net != loop.Node && net != loop.Output && _roles[net] is not (NetRole.Ground or NetRole.Power) && !Loops.Any(l => l.Node == net);
+            foreach (var net in On(loop.Node, PartKind.Capacitor).Select(c => Across(c, loop.Node)))
+                if (IsFree(net) && On(net!, PartKind.Chip).Any()) riding.TryAdd(net!, loop.Node);
+            foreach (var gate in loop.Switches.Where(s => _kinds[s] == PartKind.Transistor && s.Pins.Any(p => PartKinds.IsSource(p) && _netOf.GetValueOrDefault(p) == loop.Node))
+                .SelectMany(s => s.Pins.Where(PartKinds.IsGate)).Select(p => _netOf.GetValueOrDefault(p)))
+            {
+                if (!IsFree(gate)) continue;
+                riding.TryAdd(gate!, loop.Node);
+                foreach (var before in On(gate!, PartKind.Resistor).Select(r => Across(r, gate!)))
+                    if (IsFree(before) && On(before!, PartKind.Chip).Any()) riding.TryAdd(before!, loop.Node);
+            }
+        }
+        return riding;
+    }
+
+    // What drives a gate, above the source.
+    private const double GateVolts = 15;
+
+    // The voltages of nets, some of them given by someone who knows better than the drawing.
+    internal Dictionary<INet, (double Low, double High)> Voltages(IReadOnlyDictionary<INet, double> given)
+    {
+        var volts = new Dictionary<INet, (double Low, double High)>();
+        foreach (var net in _list.Nets)
+            if (given.TryGetValue(net, out var better)) volts[net] = (better, better);
+            else if (net.Directives.FirstOrDefault(d => d.Voltage is not null)?.Voltage is { } told) volts[net] = (told, told);
+            else if (_roles[net] == NetRole.Ground) volts[net] = (0, 0);
+            else if (_roles[net] == NetRole.Power && PartKinds.VoltsOf(net.Name) is { } named) volts[net] = (named, named);
+
+        // An output before its converter's node is known, and a node after its supply.
+        var nodes = Loops.Select(l => l.Node).ToHashSet();
+        var joins = _list.Parts.Where(p => _netsOf[p].Count == 2 && (_kinds[p] == PartKind.Inductor || PartKinds.IsFuse(p))).Select(p => _netsOf[p]).ToList();
+        for (var more = true; more;)
+        {
+            more = false;
+            foreach (var pair in joins)
+                foreach (var (from, to) in new[] { (pair[0], pair[1]), (pair[1], pair[0]) })
+                    if (!nodes.Contains(from) && !nodes.Contains(to) && volts.TryGetValue(from, out var v) && v.Low == v.High && v.High != 0) more |= volts.TryAdd(to, v);
+            foreach (var loop in Loops)
+                if (!volts.ContainsKey(loop.Node) && volts.TryGetValue(loop.Supply, out var supply))
+                {
+                    var back = volts.GetValueOrDefault(loop.Return);
+                    volts[loop.Node] = (Math.Min(supply.Low, back.Low), Math.Max(supply.High, back.High));
+                    more = true;
+                }
+        }
+        foreach (var (net, node) in Riding)
+            if (volts.TryGetValue(node, out var on)) volts.TryAdd(net, (on.Low, on.High + GateVolts));
+        return volts;
+    }
+
+    /// <summary>The net a pin is on.</summary>
+    /// <param name="pin">The pin, of the design read.</param>
+    /// <returns>Its net; null when it is on none.</returns>
+    public INet? NetOf(INetPin pin) => _netOf.GetValueOrDefault(pin);
 
     private PartKind KindOf(INetPin pin) => _partOf.TryGetValue(pin, out var part) ? _kinds[part] : PartKind.Other;
 

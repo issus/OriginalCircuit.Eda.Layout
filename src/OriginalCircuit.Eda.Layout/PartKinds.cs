@@ -97,10 +97,15 @@ public static partial class PartKinds
         return (m.Groups["sign"].Value == "-" ? -1 : 1) * (whole + part);
     }
 
+    // A fuse, of either kind: what is on both sides of it is one supply.
+    internal static bool IsFuse(INetlistPart part) => part.Pins.Count == 2 && Letters().Match(part.Designator).Value.ToUpperInvariant() is "F" or "FU" or "PTC";
+
     // The pins of a transistor: which end is which matters where two make a half bridge.
     internal static bool IsDrain(INetPin pin) => pin.PinName is { } n && (n.Equals("D", StringComparison.OrdinalIgnoreCase) || n.StartsWith("DRAIN", StringComparison.OrdinalIgnoreCase));
 
     internal static bool IsSource(INetPin pin) => pin.PinName is { } n && (n.Equals("S", StringComparison.OrdinalIgnoreCase) || n.StartsWith("SOURCE", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsGate(INetPin pin) => pin.PinName is { } n && (n.TrimEnd('1', '2').Equals("G", StringComparison.OrdinalIgnoreCase) || n.StartsWith("GATE", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsTransistor(INetlistPart part)
     {

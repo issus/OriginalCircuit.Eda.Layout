@@ -30,7 +30,20 @@ internal sealed class TestNetlist : INetlist
         public bool HasPowerSymbol => power;
         public IReadOnlyList<INetPin> Pins => Own;
         public IReadOnlyList<int> Sheets => Own.Select(p => p.Sheet).Distinct().ToList();
-        public IReadOnlyList<INetDirective> Directives => [];
+        public List<INetDirective> Told { get; } = [];
+        public IReadOnlyList<INetDirective> Directives => Told;
+    }
+
+    private sealed record Directive(string Name, string Value) : INetDirective
+    {
+        public NetDirectiveKind Kind => NetDirectiveKind.Voltage;
+        public double? Impedance => null;
+        public double? Frequency => null;
+        public double? Voltage { get; init; }
+        public Coord? Length => null;
+        public double? Delay => null;
+        public (string Positive, string Negative)? Pair => null;
+        public string? NetClass => null;
     }
 
     private sealed class Part(string designator, string? comment, int sheet) : INetlistPart
@@ -42,8 +55,9 @@ internal sealed class TestNetlist : INetlist
         public string? Comment => comment;
         public string? Description => null;
         public IReadOnlyList<INetPin> Pins => Own;
-        public IReadOnlyList<string> ParameterNames => [];
-        public string? Parameter(string name) => null;
+        public Dictionary<string, string> Said { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlyList<string> ParameterNames => Said.Keys.ToList();
+        public string? Parameter(string name) => Said.GetValueOrDefault(name);
     }
 
     private sealed record SheetOf(int Index, string Path) : INetlistSheet
@@ -87,6 +101,20 @@ internal sealed class TestNetlist : INetlist
             part.Own.Add(pin);
             to.Own.Add(pin);
         }
+        return this;
+    }
+
+    // A net's voltage, as a directive on it gives it.
+    public TestNetlist Volts(string net, double volts)
+    {
+        _nets.First(n => n.Name == net).Told.Add(new Directive("Voltage", $"{volts} V") { Voltage = volts });
+        return this;
+    }
+
+    // Parameters of a part, as "Name=value".
+    public TestNetlist Say(string designator, params string[] parameters)
+    {
+        foreach (var p in parameters) _parts.First(x => x.Designator == designator).Said[p[..p.IndexOf('=')]] = p[(p.IndexOf('=') + 1)..];
         return this;
     }
 

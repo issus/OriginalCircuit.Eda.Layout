@@ -311,7 +311,7 @@ public sealed class BoardReport
         };
     }
 
-    private static string InWords(PcbDesignRule r)
+    internal static string InWords(PcbDesignRule r)
     {
         static string R(PcbValueRange v) => $"{v.Min.ToMm().ToString("0.###", Plain)}/{v.Preferred.ToMm().ToString("0.###", Plain)}/{v.Max.ToMm().ToString("0.###", Plain)}";
         static string M(Coord c) => c.ToMm().ToString("0.###", Plain);

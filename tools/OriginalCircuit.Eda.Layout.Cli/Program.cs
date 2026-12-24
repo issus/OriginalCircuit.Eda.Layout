@@ -18,6 +18,7 @@ const string Usage = """
       eda-layout review <board>                              How well it is routed: returns, pairs, supplies, detours
       eda-layout plan <board>                                Where its nets would run, and where there is no room
       eda-layout intent <project>                            What the schematics tell of how parts belong together
+      eda-layout rules <board> --project <project>           The design rules its schematics ask for and it lacks
       eda-layout show <board> --net|--part|--area|--at <x>   What is there: nets, parts, or copper in [x1,y1,x2,y2] or round x,y
       eda-layout draw <board> --out <folder or .png>         Pictures of it, zones and all, to see whether it looks right
       eda-layout channels <board>                            The parts of the design that are there several times
@@ -28,6 +29,7 @@ const string Usage = """
       --json            The result as JSON
       --each <n>        How many of anything to list (12)
       --currents <l>    Currents to check the copper for, in amperes: 5V=3,12V=1.5
+      --volts <l>       (rules) Voltages the schematics do not give: VBATT=50
       --anyway          (apply) Save although something is worse
       --force           (apply, draw) Write over a file that is there
       --layers <l>      (draw) Only these, such as top,L3; a folder gets a picture of each, a .png all of them in one
@@ -53,6 +55,7 @@ try
         "review" => await Review(a),
         "plan" => await Plan(a),
         "intent" => await Intent(a),
+        "rules" => await Rules(a),
         "show" => await Show(a),
         "draw" => await Pictures.Draw(a),
         "channels" => await Channels(a),
@@ -181,6 +184,23 @@ static async Task<int> Intent(Arguments a)
     return 0;
 }
 
+static async Task<int> Rules(Arguments a)
+{
+    a.Allow(1, "json", "each", "project", "volts", "replace");
+    var intent = await BoardFile.Intent(a.Value("project") ?? throw new UsageException("rules needs --project, with the schematics to make them of"));
+    var board = (await BoardFile.Open(a.Files[0])).Board;
+    RulePlan plan;
+    try { plan = RulePlan.Make(board, intent, new RulePlanOptions { Volts = a.Amounts("volts"), Replace = a.Has("replace") }); }
+    catch (ArgumentException e) { throw new UsageException(e.Message.TrimEnd('.')); }
+    if (a.Json)
+        return Say(Json.Of(new
+        {
+            Classes = plan.Classes.Select(c => new { c.Kind, c.Name, c.Members }), Rules = plan.Rules.Select(r => new { r.Name, Limit = RulePlan.Describe(r), r.Comment }),
+            Changed = plan.Changed.Select(r => new { r.Name, Limit = RulePlan.Describe(r), r.Comment }), Remarks = plan.Remarks.Select(r => new { r.Subject, r.Message, Question = r.IsQuestion }),
+        }), 0);
+    return Say(plan.ToText(a.Each) + (plan.IsDone ? "" : "Nothing was changed: the edit {\"do\": \"rules\"} gives them to the board."), 0);
+}
+
 static async Task<int> Channels(Arguments a)
 {
     a.Allow(1, "json");
@@ -221,7 +241,7 @@ namespace OriginalCircuit.Eda.Layout.Cli
 
     internal sealed class Arguments
     {
-        private static readonly string[] Switches = ["json", "anyway", "force", "afresh", "problems"];
+        private static readonly string[] Switches = ["json", "anyway", "force", "afresh", "problems", "replace"];
         private readonly Dictionary<string, string> _options = [];
 
         public Arguments(string[] args)
@@ -254,12 +274,14 @@ namespace OriginalCircuit.Eda.Layout.Cli
                 : throw new UsageException($"--{name} needs {count} numbers with commas between");
         }
 
-        public IReadOnlyDictionary<string, double> Currents()
+        public IReadOnlyDictionary<string, double> Currents() => Amounts("currents");
+
+        public IReadOnlyDictionary<string, double> Amounts(string name)
         {
             var result = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            foreach (var one in (Value("currents") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var one in (Value(name) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
                 if (one.LastIndexOf('=') is > 0 and var i && double.TryParse(one[(i + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out var amperes)) result[one[..i]] = amperes;
-                else throw new UsageException("--currents needs nets and amperes, such as 5V=3,12V=1.5");
+                else throw new UsageException($"--{name} needs nets and numbers, such as 5V=3,12V=1.5");
             return result;
         }
     }

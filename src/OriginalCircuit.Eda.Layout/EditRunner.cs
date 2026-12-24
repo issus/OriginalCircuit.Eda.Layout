@@ -640,6 +640,19 @@ internal sealed class EditRunner
         return $"{a.Text("pad")} from {was ?? "no net"} to {net}";
     }
 
+    public string Rules(EditArguments a)
+    {
+        if (_intent is null) throw new EditException("no schematics were given to make rules of");
+        var volts = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        if (a.Has("volts")) foreach (var name in a.Inner("volts").FieldNames) volts[a.NetNamed(name)] = a.Inner("volts").Number(name);
+        var plan = RulePlan.Make(_board, _intent, new RulePlanOptions { Voltages = a.Flag("voltages", true), Volts = volts, Replace = a.Flag("replace", false) });
+        Notes.AddRange(plan.Rules.Concat(plan.Changed).Select(r => $"{r.Name}: {BoardReport.InWords(r)}{(r.Comment is { } why ? $". {why}" : "")}"));
+        Notes.AddRange(plan.Remarks.Select(r => $"{r.Subject}: {r.Message}"));
+        Notes.AddRange(plan.Apply(_board).Select(r => $"left out, as the board's format cannot state it: {r}"));
+        Changed();
+        return plan.IsDone ? "the board has all the rules its schematics ask for" : $"{plan.Classes.Count} classes and {plan.Rules.Count} rules added, {plan.Changed.Count} changed";
+    }
+
     public string Rule(EditArguments a)
     {
         var name = a.Text("name");

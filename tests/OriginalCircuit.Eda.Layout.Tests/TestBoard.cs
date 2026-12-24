@@ -295,7 +295,12 @@ internal sealed class TestBoard : IPcbDocument
     }
 
     public IPcbNet AddNet(string name) => throw new NotSupportedException();
-    public IPcbDifferentialPair CreateDifferentialPair(string name, string positiveNetName, string negativeNetName) => throw new NotSupportedException();
+    public IPcbDifferentialPair CreateDifferentialPair(string name, string positiveNetName, string negativeNetName)
+    {
+        PairList.Add(new Pair(name, positiveNetName, negativeNetName));
+        return PairList[^1];
+    }
+
     public void AddClass(PcbClass pcbClass)
     {
         RemoveClass(pcbClass.Kind, pcbClass.Name);
@@ -334,7 +339,14 @@ internal sealed class TestBoard : IPcbDocument
 
     public void CreateKeepout(IReadOnlyList<CoordPoint> outline, IReadOnlyList<int> layers, bool blocksTracks = true, bool blocksVias = true, bool blocksPours = true) =>
         KeepoutList.Add(new Keepout(outline, layers, blocksTracks, blocksVias, blocksPours));
-    public void AddDesignRule(PcbDesignRule rule) => Rules.Add(rule);
+    public void AddDesignRule(PcbDesignRule rule)
+    {
+        bool IsLater(PcbDesignRule r) => r.Constraint.GetType() == rule.Constraint.GetType() && r.Priority >= rule.Priority;
+        if (Rules.Any(r => IsLater(r) && r.Priority == rule.Priority))
+            for (var i = 0; i < Rules.Count; i++) if (IsLater(Rules[i])) Rules[i] = Rules[i] with { Priority = Rules[i].Priority + 1 };
+        Rules.Add(rule);
+    }
+
     public bool RemoveDesignRule(string name) => Rules.RemoveAll(r => r.Name == name) > 0;
     public void AddComponent(IPcbComponent component) => throw new NotSupportedException();
     public bool RemoveComponent(IPcbComponent component) => throw new NotSupportedException();
