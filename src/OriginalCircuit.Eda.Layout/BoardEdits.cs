@@ -79,7 +79,7 @@ public sealed class BoardEdits
         new("returnVias", "nets? within?", "Adds ground vias beside signals that change to a layer with another reference.", (r, a) => r.ReturnVias(a)),
         new("finish", "nets? returnVias? lengths?", "Finishes what is routed: ground vias beside fast signals that change layers, then lengths to the matched length rules. Either can be left out with false.", (r, a) => r.Finish(a)),
         new("round", "nets radius?", "Makes the corners of nets' tracks into arcs, of three times the track's width unless \"radius\" says otherwise, or less where there is no room.", (r, a) => r.Round(a)),
-        new("fence", "nets net? pitch? frequency? gap? diameter? hole? cutSupplies?", "Sets ground vias along both sides of nets' tracks (a pair's on its outside), \"pitch\" mm apart or close enough for a \"frequency\" in GHz (10 when neither is given).", (r, a) => r.Fence(a)),
+        new("fence", "nets net? pitch? frequency? gap? diameter? hole? cutSupplies?", "Sets ground vias along both sides of nets' tracks (a pair's on its outside, and past the folds of a line made longer), \"pitch\" mm apart or close enough for a \"frequency\" in GHz (10 when neither is given).", (r, a) => r.Fence(a)),
         new("tune", "nets? pairs? tolerance? delay? target? amplitude? gap? corners?", "Lengthens nets or pairs to match, within \"tolerance\" mm or \"delay\" ps; with neither, everything to its matched length rules.", (r, a) => r.Tune(a)),
         new("zone", "net layer outline name? order? like?", "Adds a zone. \"like\" names one whose settings it gets.", (r, a) => r.Zone(a)),
         new("changeZone", "name outline? net? layer? order?", "Gives a zone another edge, net, layer or pour order.", (r, a) => r.ChangeZone(a)),

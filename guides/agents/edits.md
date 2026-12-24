@@ -408,8 +408,8 @@ Makes the corners of nets' tracks into arcs.
 
 ### fence
 
-Sets ground vias along both sides of nets' tracks. The two nets of a pair are fenced as one line, on the outside, if `nets` has both. No via goes into a
-cutout of the pours.
+Sets ground vias along both sides of nets' tracks. The two nets of a pair are fenced as one line, on the outside, if `nets` has both. Where a
+line is folded to match its length, the fence goes past the folds, not into them: do it after `tune`. No via goes into a cutout of the pours.
 
 | Field | Default | What it is |
 |-------|---------|------------|

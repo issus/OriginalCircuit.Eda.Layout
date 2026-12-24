@@ -133,6 +133,61 @@ public class LineTests
         Assert.InRange(result.Vias.Count, 60, 64);
     }
 
+    // A line of straight pieces moved to its left.
+    private static CoordPoint[] Beside((double X, double Y)[] points, double off)
+    {
+        (double X, double Y) Way(int i) => (Math.Sign(points[i + 1].X - points[i].X), Math.Sign(points[i + 1].Y - points[i].Y));
+        return points.Select((p, i) =>
+        {
+            var (u, v) = (Way(Math.Max(0, i - 1)), Way(Math.Min(points.Length - 2, i)));
+            return u == v ? P(p.X - u.Y * off, p.Y + u.X * off) : P(p.X - (u.Y + v.Y) * off, p.Y + (u.X + v.X) * off);
+        }).ToArray();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_fence_goes_past_the_folds_of_a_line(bool isPair)
+    {
+        // Two folds of 3 mm, 2 mm wide, as they are made to match lengths.
+        (double, double)[] way = [(5, 10), (12, 10), (12, 13), (14, 13), (14, 10), (16, 10), (16, 13), (18, 13), (18, 10), (35, 10)];
+        var b = new TestBoard(40, 40);
+        foreach (var (net, off) in isPair ? new[] { ("RF", 0.2), ("RN", -0.2) } : [("RF", 0)])
+        {
+            var points = Beside(way, off);
+            foreach (var (from, to) in points.Zip(points.Skip(1))) b.CreateTrack(from, to, Mm(0.2), 1, net);
+            b.AddPad(net, points[0].X.ToMm(), points[0].Y.ToMm(), 0.2, 0.2);
+            b.AddPad(net, points[^1].X.ToMm(), points[^1].Y.ToMm(), 0.2, 0.2);
+        }
+        if (isPair) b.PairList.Add(new Pair("RF", "RF", "RN"));
+        for (var i = 0; i < 3; i++) b.AddPad("GND", 3 + i * 3, 36, 1, 1, All, 0.5);
+        b.AddZone("GND", 1, Box(1, 1, 39, 39));
+        b.AddZone("GND", 2, Box(1, 1, 39, 39));
+        b.Poured.RemoveAll(s => s.Layer == 1);
+        var result = new ViaStitcher(b).Fence(isPair ? ["RF", "RN"] : ["RF"], "GND", new FenceOptions { Pitch = Mm(1), Gap = Mm(0.2) });
+        Assert.Empty(result.Gaps);
+        var off2 = (isPair ? 0.2 : 0) + 0.1 + 0.2 + 0.25;
+        var at = result.Vias.Select(v => (X: v.Location.X.ToMm(), Y: v.Location.Y.ToMm())).ToList();
+        // None between the legs, from above or from below.
+        Assert.DoesNotContain(at, p => p.X is > 12 and < 18 && p.Y > 10.1 - off2 && p.Y < 12.9 + off2);
+        // Below them a straight row at one distance, and above them no gap either.
+        var below = at.Where(p => p.Y < 10).OrderBy(p => p.X).ToList();
+        Assert.All(below, p => Assert.Equal(10 - off2, p.Y, 2));
+        Assert.All(below.Zip(below.Skip(1)).SkipLast(1), p => Assert.Equal(1, p.Second.X - p.First.X, 2));
+        var above = at.Where(p => p.Y > 12.9 + off2).OrderBy(p => p.X).ToList();
+        Assert.All(above.Zip(above.Skip(1)), p => Assert.True(p.Second.X - p.First.X < 1.05));
+        // It follows the line into the plain corners beside the folds.
+        Assert.Contains(at, p => p.X is > 11 and < 12 && p.Y is > 10.6 and < 11.6);
+    }
+
+    [Fact]
+    public void A_line_that_comes_back_farther_off_is_fenced_on_both_sides()
+    {
+        var b = Grounded((5, 10), (30, 10), (30, 20), (5, 20));
+        var result = new ViaStitcher(b).Fence(["RF"], "GND", new FenceOptions { Pitch = Mm(1), Gap = Mm(0.4) });
+        Assert.InRange(result.Vias.Count(v => v.Location.Y.ToMm() is > 10 and < 20 && v.Location.X.ToMm() < 30), 52, 60);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

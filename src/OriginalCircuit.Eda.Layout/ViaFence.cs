@@ -51,7 +51,8 @@ public sealed partial class ViaStitcher
     /// <summary>
     /// Sets a row of ground vias along both sides of nets' tracks and arcs, so that what they carry stays between them. They
     /// join ground copper on the layers round the line, so there is to be some on both sides of it, or a zone to be poured. The two
-    /// nets of a differential pair are fenced as one line, on the outside, when both are asked for.
+    /// nets of a differential pair are fenced as one line, on the outside, when both are asked for. Where a line is folded to make it
+    /// longer, the fence goes past the folds and not into them.
     /// </summary>
     /// <param name="nets">The nets to fence in.</param>
     /// <param name="ground">The vias' net; null for the ground with the most pads.</param>
@@ -95,9 +96,10 @@ public sealed partial class ViaStitcher
                     var gap = Math.Max(options.Gap?.ToRaw() ?? 2 * half, _board.Rules.Clearance(layer.First().Shape, via));
                     var off = half + gap + diameter.ToRaw() / 2.0;
                     var beside = other.Where(p => p.Layer == layer.Key).Select(p => (p.A, p.B)).ToList();
+                    var own = layer.Select(p => (p.A, p.B)).ToList();
                     foreach (var side in new[] { 1, -1 })
-                        if (Beside(line, off * side) is var row)
-                            foreach (var (from, to) in Outside(row, beside, off)) Row(net, layer.Select(p => (p.A, p.B)).ToList(), row, off, from, to);
+                        if (PastFolds(Beside(line, off * side), own, beside, off) is var row)
+                            foreach (var (from, to) in Outside(row, beside, off)) Row(net, own, row, off, from, to);
                 }
         }
         return new FenceResult(vias, Coord.FromRaw((int)Math.Round(pitch)), gaps.OrderByDescending(g => g.Length.ToRaw()).ToList());
@@ -105,7 +107,7 @@ public sealed partial class ViaStitcher
         // The stretches of a row that are not on the inside of a pair, where the other of the two is nearer than the row is to be.
         List<(double From, double To)> Outside(List<Pt> row, List<(Pt A, Pt B)> beside, double off)
         {
-            var length = row.Zip(row.Skip(1)).Sum(s => NetGraph.Length(s.First, s.Second));
+            var length = LengthOf(row);
             if (beside.Count == 0) return [(0, length)];
             var found = new List<(double, double)>();
             var step = Math.Max(pitch / 8, 1);
@@ -122,6 +124,48 @@ public sealed partial class ViaStitcher
                 }
                 if (at >= length) return found;
             }
+        }
+
+        // A row that goes straight past the folds of its line. A fold is where a disc some pitches wide does not get in from outside, and where the
+        // way along the row is much longer than straight across; the inside of a bend is only the first.
+        List<Pt> PastFolds(List<Pt> row, List<(Pt A, Pt B)> own, List<(Pt A, Pt B)> beside, double off)
+        {
+            var (length, step, radius) = (LengthOf(row), Math.Max(pitch / 8, 1), Math.Min(2 * pitch, 3 * off));
+            bool IsOpen(double at)
+            {
+                var p = Along(row, at);
+                var near = own.Select(l => CopperShape.Closest(p, l.A, l.B)).MinBy(c => NetGraph.Length(c, p));
+                var centre = p + (p - near) * (radius / Math.Max(1, NetGraph.Length(near, p)));
+                return own.Concat(beside).All(l => NetGraph.Length(CopperShape.Closest(centre, l.A, l.B), centre) > off + 0.95 * radius);
+            }
+            var past = new List<Pt>();
+            var (from, open, free) = (0.0, (double?)null, 0.0);
+            for (double at = 0; at <= length; at += step)
+            {
+                if (!IsOpen(at))
+                {
+                    var p = Along(row, at);
+                    if (own.All(l => NetGraph.Length(CopperShape.Closest(p, l.A, l.B), p) > off - 0.01 * LayoutBoard.Millimetre)) free += step;
+                    continue;
+                }
+                // In a corner the row runs on past where it meets itself. Without that, it is 1.4 times as long as straight across a square one,
+                // which is as many radiuses; a fold is deeper, or narrower, or so narrow that there is hardly a row in it.
+                if (open is { } last && at - last > 1.5 * step && NetGraph.Length(Along(row, last), Along(row, at)) is var across && across < 2.1 * radius && at - last > 1.6 * across && (free > 1.6 * across || free < 1.2 * across || across < 1.2 * radius))
+                {
+                    // From where the row is farthest out on one side of the fold to where it is on the other.
+                    Pt a = Along(row, last), b = Along(row, at), out1 = new Pt(a.Y - b.Y, b.X - a.X) * (1 / Math.Max(1, across)), inside = Along(row, (last + at) / 2) - a;
+                    if (inside.X * out1.X + inside.Y * out1.Y > 0) out1 *= -1;
+                    double Out(double s) => Along(row, s) is var p ? p.X * out1.X + p.Y * out1.Y : 0;
+                    double begin = last, end = at;
+                    while (begin - step / 4 > Math.Max(from, last - 2 * off) && Out(begin - step / 4) > Out(begin) + 1) begin -= step / 4;
+                    while (end + step / 4 < Math.Min(length, at + 2 * off) && Out(end + step / 4) > Out(end) + 1) end += step / 4;
+                    past.AddRange(Part(row, from, begin));
+                    from = end;
+                }
+                (open, free) = (at, 0);
+            }
+            past.AddRange(Part(row, from, length));
+            return past;
         }
 
         void Row(string net, List<(Pt A, Pt B)> line, List<Pt> row, double off, double start, double length)
@@ -144,8 +188,9 @@ public sealed partial class ViaStitcher
                 if (found is null)
                     for (var s = before is null ? at + step : last + pitch + step; s <= length && found is null; s += step) if (Try(s)) found = s;
                 var next = found ?? length;
-                if (next - last > pitch * 1.01 && why is not null)
-                    gaps.Add(new FenceGap(net, Along(row, last).ToCoordPoint(), Along(row, next).ToCoordPoint(), Coord.FromRaw((int)Math.Round(next - last)), why));
+                // Straight across: in a corner the row runs on past where it meets itself.
+                if (Math.Min(next - last, NetGraph.Length(Along(row, last), Along(row, next))) is var open && open > pitch * 1.01 && why is not null)
+                    gaps.Add(new FenceGap(net, Along(row, last).ToCoordPoint(), Along(row, next).ToCoordPoint(), Coord.FromRaw((int)Math.Round(open)), why));
                 if (found is null) break;
                 var place = Along(row, next);
                 vias.Add(Place(place, diameter, hole, ground!));
@@ -215,6 +260,22 @@ public sealed partial class ViaStitcher
             else moved.Add(line[i] + new Pt(-u.Y - v.Y, u.X + v.X) * (off / (1 + cosine)));
         }
         return moved;
+    }
+
+    private static double LengthOf(List<Pt> line) => line.Zip(line.Skip(1)).Sum(s => NetGraph.Length(s.First, s.Second));
+
+    // A line from one distance along it to another.
+    private static List<Pt> Part(List<Pt> line, double from, double to)
+    {
+        var part = new List<Pt> { Along(line, from) };
+        var at = 0.0;
+        for (var i = 0; i + 1 < line.Count; i++)
+        {
+            at += NetGraph.Length(line[i], line[i + 1]);
+            if (at > from && at < to) part.Add(line[i + 1]);
+        }
+        part.Add(Along(line, to));
+        return part;
     }
 
     private static Pt Along(List<Pt> line, double at)
