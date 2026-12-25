@@ -31,6 +31,119 @@ public class RepairTests
         Assert.Empty(ClearanceCheck.Run(b));
     }
 
+    // A net along y = 5 from pad to pad with a corner, and a via of another net set into it.
+    private static TestBoard WithViaInTheWay(double width = 0.2)
+    {
+        var b = new TestBoard(40, 12);
+        b.AddPad("A", 2, 5);
+        b.AddPad("A", 36, 9);
+        b.CreateTrack(P(2, 5), P(32, 5), Mm(width), 1, "A");
+        b.CreateTrack(P(32, 5), P(36, 9), Mm(width), 1, "A");
+        b.AddPad("G", 15, 1);
+        b.CreateVia(P(15, 5.1), Mm(0.5), Mm(0.25), 1, 2, "G");
+        return b;
+    }
+
+    private static double Length(IPcbTrack t) => Math.Sqrt(Math.Pow((t.End.X - t.Start.X).ToMm(), 2) + Math.Pow((t.End.Y - t.Start.Y).ToMm(), 2));
+
+    [Fact]
+    public void A_track_is_led_round_a_via_and_the_rest_of_it_left()
+    {
+        var b = WithViaInTheWay(0.3);
+        var far = b.TrackList[1];
+
+        var plan = RoutingRepair.Plan(b, new RepairOptions { Local = true });
+        plan.Apply();
+        var net = Assert.Single(plan.Mend());
+
+        Assert.Equal(("A", null, 0), (net.Net, net.Reason, net.Vias));
+        Assert.InRange(net.Longer.ToMm(), 0.01, 0.6);
+        Assert.Contains(far, b.TrackList);
+        Assert.All(b.TrackList, t => Assert.Equal((1, Mm(0.3)), (t.Layer, t.Width)));
+        Assert.Contains(b.TrackList, t => t.Start == P(2, 5) && t.End.Y == Mm(5) && t.End.X.ToMm() > 12.5);
+        Assert.Single(b.ViaList);
+        Assert.Empty(RoutingRepair.Plan(b).Clashes);
+        Assert.Empty(RoutingRepair.FindDeadEnds(b, ["A"]));
+        Assert.Empty(new Autorouter(b, new RoutingOptions { Nets = ["A"] }).Route().Tracks);      // all is joined
+    }
+
+    [Fact]
+    public void A_branch_beside_the_place_stays_joined()
+    {
+        var b = WithViaInTheWay();
+        b.AddPad("A", 14, 9);
+        var branch = b.CreateTrack(P(14, 5), P(14, 9), Mm(0.2), 1, "A");
+
+        var plan = RoutingRepair.Plan(b, new RepairOptions { Local = true });
+        plan.Apply();
+
+        Assert.Null(Assert.Single(plan.Mend()).Reason);
+        Assert.Contains(branch, b.TrackList);
+        Assert.Contains(b.TrackList, t => t.Start == P(2, 5) && t.End.X.ToMm() > 13.99);
+        Assert.Empty(RoutingRepair.Plan(b).Clashes);
+        Assert.Empty(new Autorouter(b, new RoutingOptions { Nets = ["A"] }).Route().Tracks);
+    }
+
+    [Theory]
+    [InlineData(1, 2)]      // walled in on its own layer: over the other one
+    [InlineData(2, null)]   // on both: it has to be routed otherwise
+    public void Where_there_is_no_way_round_on_its_layer_a_track_takes_another_or_is_taken_up(int walls, int? vias)
+    {
+        var b = WithViaInTheWay();
+        for (var layer = 1; layer <= walls; layer++) b.AddPad("G", 15, 6, 0.6, 11.4, layer);
+
+        var plan = RoutingRepair.Plan(b, new RepairOptions { Local = true });
+        plan.Apply();
+        var net = Assert.Single(plan.Mend());
+
+        if (vias is null)
+        {
+            Assert.Equal("there is no way round", net.Reason);
+            Assert.Empty(b.TrackList);
+        }
+        else
+        {
+            Assert.Null(net.Reason);
+            Assert.Equal(vias, net.Vias);
+            Assert.Contains(b.TrackList, t => t.Layer == 2 && Length(t) < 6);
+            Assert.Empty(RoutingRepair.Plan(b).Clashes);
+        }
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(", \"local\": false", false)]
+    public void The_repair_edit_leaves_what_it_can_unless_told_to_route_afresh(string how, bool stays)
+    {
+        var b = WithViaInTheWay();
+        var far = b.TrackList[1];
+
+        var run = BoardEdits.Parse($$"""[{ "do": "repair", "nets": "A"{{how}} }]""").Run(b);
+
+        Assert.Equal(stays, b.TrackList.Contains(far));
+        Assert.StartsWith(stays ? "led A round what was in the way" : "took up 2 tracks and 0 vias of A", run.Edits[0].Message);
+        Assert.Equal(0, run.Change!.After.Count(ProblemKind.Short) + run.Change.After.Count(ProblemKind.Clearance));
+        Assert.DoesNotContain(run.Change.After.Problems, p => p.Kind == ProblemKind.Unrouted && p.Subject == "A");
+    }
+
+    [Fact]
+    public void A_track_too_near_by_a_rounding_stays_and_the_gap_is_told_exactly()
+    {
+        var b = new TestBoard(40, 12);
+        foreach (var (net, y) in new[] { ("A", 5.0), ("B", 5.349993) })
+        {
+            b.AddPad(net, 2, y, 0.2, 0.2);
+            b.AddPad(net, 36, y, 0.2, 0.2);
+            b.CreateTrack(P(2, y), P(36, y), Mm(0.2), 1, net);
+        }
+
+        var run = BoardEdits.Parse("""[{ "do": "repair", "nets": "A" }]""").Run(b);
+
+        Assert.Contains(run.Edits[0].Notes, n => n.Contains(" is 0.14999") && n.Contains("not 0.15; that is rounding, and stays"));
+        Assert.Equal("nothing had to give way", run.Edits[0].Message);
+        Assert.All(b.TrackList, t => Assert.Equal(Mm(0.2), t.Width));
+    }
+
     [Fact]
     public void A_track_that_ends_beside_a_vias_centre_is_led_on_to_it_once()
     {
@@ -154,6 +267,39 @@ public class RepairTests
         b.CreateVia(P(10, 20), Mm(0.5), Mm(0.25), 1, 2, "G");
         b.Poured.Add(new PcbCopperShape(new object(), PcbScopeTest.Zone, 2, "G") { Areas = [new PcbCopperArea([P(8, 18), P(30, 18), P(30, 30), P(8, 30)], [])] });
         Assert.Equal(new object[] { stub, lone }.ToHashSet(), RoutingRepair.FindDeadEnds(b).ToHashSet());
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 4)]
+    public void A_dead_end_is_found_though_its_last_piece_is_shorter_than_it_is_wide(bool isJoined, int left)
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 10, 0.4, 0.4);
+        Track(b, "A", 5, 10, 8, 10);
+        Track(b, "A", 8, 10, 8.07, 10.07);
+        Track(b, "A", 8.07, 10.07, 8.12, 10.07);
+        if (isJoined)
+        {
+            b.AddPad("A", 12, 10.07, 0.4, 0.4);
+            Track(b, "A", 8.12, 10.07, 12, 10.07);
+        }
+
+        Assert.Equal(isJoined ? 0 : 3, RoutingRepair.FindDeadEnds(b).Count);
+        RoutingRepair.TakeDeadEnds(b);
+        Assert.Equal(left, b.TrackList.Count);
+    }
+
+    [Fact]
+    public void A_speck_in_the_round_end_of_a_track_is_no_dead_end()
+    {
+        var b = new TestBoard(40, 40);
+        b.AddPad("A", 5, 10, 0.4, 0.4); b.AddPad("A", 12, 10, 0.4, 0.4);
+        Track(b, "A", 5, 10, 8, 10);
+        Track(b, "A", 8, 10, 12, 10);
+        Track(b, "A", 8, 10, 8.03, 10.05);
+        Assert.Empty(RoutingRepair.FindDeadEnds(b));
+        Assert.Empty(RoutingRepair.TakeDeadEnds(b).Taken);
     }
 
     [Fact]

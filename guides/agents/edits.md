@@ -163,6 +163,10 @@ Adds a via through the whole board.
 [{ "do": "via", "at": [40.2, 19.1], "net": "GND", "fit": 0.5 }]
 ```
 
+All new vias, the router's too, are covered with solder mask or open as the board's solder mask rule says. Where no rule covers vias but most of the board's are
+covered all the same, new ones are as well. Say `cover` only for vias that are to differ, such as open ones to measure at. A via set on a track of another net
+stays there: a `repair` of that net leads the track round it.
+
 ### moveVia
 
 Moves a via. The tracks that end on it follow, and end on its centre.
@@ -299,16 +303,23 @@ The notes name what is there already, which stays, and the pads in a closed area
 
 ### repair
 
-Takes up routing that clashes, as after parts have moved, back to the nearest junction, and routes those nets again.
+Leads tracks that clash round what is in their way, as after a via was set or parts have moved. About 1.5 mm of the track on either side of the place is laid
+again, on the same layer and as wide as it was; the rest of the net stays where it is, and so does everything else. Where its layer has no way round, it goes by
+another layer for as long as it must. If that fails too, or the net gets more than 5 mm longer, its connection is taken up back to the nearest junction and routed
+again. The notes tell which nets went by another layer, which are narrower there, and which were routed again. What is too near by less than 0.0001 mm, as rounding makes it, stays.
 
 | Field | Default | What it is |
 |-------|---------|------------|
-| `nets` | all | Only routing of these is taken up |
-| `pairs` | true | Whether a differential pair is taken up whole, both nets of it |
-| `route` | true | `false` only takes up |
+| `nets` | all | Only routing of these gives way. Name them when something else must stay, such as vias just set |
+| `pairs` | true | Whether a differential pair is taken up whole, both nets of it, and routed again as a pair |
+| `local` | true | `false` takes up every connection that clashes and routes it again. The router may then find it a better way, on other layers too |
+| `route` | true | `false` only takes up, whole connections |
 
 ```json
-[{ "do": "repair", "route": false }]
+[
+  { "do": "via", "at": [40.2, 19.1], "net": "GND" },
+  { "do": "repair", "nets": ["SCL", "SDA"] }
+]
 ```
 
 ### fanOut

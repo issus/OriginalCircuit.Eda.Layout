@@ -1,3 +1,4 @@
+using System.Globalization;
 using OriginalCircuit.Eda.Enums;
 using OriginalCircuit.Eda.Models.Pcb;
 using OriginalCircuit.Eda.Primitives;
@@ -127,6 +128,11 @@ internal sealed class LayoutBoard
     public static bool IsLarge(CopperShape s) => s.Kind is PcbScopeTest.Fill or PcbScopeTest.Region || s.Source is IPcbPad && Math.Min(s.MaxX - s.MinX, s.MaxY - s.MinY) >= 2.5 * Millimetre;
 
     public string LayerName(int id) => Copper.FirstOrDefault(l => l.Id == id)?.Name ?? $"layer {id}";
+
+    public static string InMm(double raw) => (raw / Millimetre).ToString("0.###", CultureInfo.InvariantCulture);
+
+    // A gap that is too small, in millimetres: with more digits when it would look like the one to keep.
+    public static string GapInWords(double gap, double required) => InMm(gap) is var g && g != InMm(required) ? g : (gap / Millimetre).ToString("0.######", CultureInfo.InvariantCulture);
 
     // An object in words: "U3 pin 12", "a via of GND".
     public static string Describe(CopperShape s)

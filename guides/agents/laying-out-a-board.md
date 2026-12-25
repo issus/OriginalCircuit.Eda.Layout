@@ -256,7 +256,7 @@ Leave what works alone. Name the nets and parts, and never `unroute` all of it f
 ]
 ```
 
-`repair` takes up what now clashes, back to the nearest junction, and routes those nets again. The report's "Nets with other tracks or vias" should
+`repair` leads what now clashes round what is in its way and leaves the rest of those nets; what it cannot, it routes again. The report's "Nets with other tracks or vias" should
 name the nets you meant to touch, and no others.
 
 To lay a routed board out all over again, take the routing up first and let `power` replace the zones:

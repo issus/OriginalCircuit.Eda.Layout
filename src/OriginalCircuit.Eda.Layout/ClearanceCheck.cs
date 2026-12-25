@@ -23,7 +23,7 @@ public static class ClearanceCheck
     {
         var layout = new LayoutBoard(board, new BoardRules(board));
         return Find(layout).OrderBy(v => v.A.Layer).Select(v => new ClearanceViolation(v.A.Source, v.B.Source, v.A.Layer, v.At.ToCoordPoint(), Raw(Math.Max(v.Gap, 0)), Raw(v.Required),
-            $"{LayoutBoard.Describe(v.A)} and {LayoutBoard.Describe(v.B)} are {Raw(Math.Max(v.Gap, 0)).ToMm():0.###} mm apart on {layout.LayerName(v.A.Layer)}, not {Raw(v.Required).ToMm():0.###}")).ToList();
+            $"{LayoutBoard.Describe(v.A)} and {LayoutBoard.Describe(v.B)} are {LayoutBoard.GapInWords(Math.Max(v.Gap, 0), v.Required)} mm apart on {layout.LayerName(v.A.Layer)}, not {LayoutBoard.InMm(v.Required)}")).ToList();
         static Coord Raw(double v) => Coord.FromRaw((int)Math.Round(v));
     }
 

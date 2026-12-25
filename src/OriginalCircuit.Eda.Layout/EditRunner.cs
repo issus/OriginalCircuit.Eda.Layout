@@ -343,12 +343,24 @@ internal sealed class EditRunner
     public string Repair(EditArguments a)
     {
         var only = a.Has("nets") ? a.Nets("nets").ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
-        var plan = RoutingRepair.Plan(_board, new RepairOptions { KeepPairsWhole = a.Flag("pairs", true), Keep = o => _fixed.Contains(o) || only is not null && !(NetOf(o) is { } n && only.Contains(n)) });
+        var route = a.Flag("route", true);
+        var plan = RoutingRepair.Plan(_board, new RepairOptions { KeepPairsWhole = a.Flag("pairs", true), Local = route && a.Flag("local", true), Keep = o => _fixed.Contains(o) || only is not null && !(NetOf(o) is { } n && only.Contains(n)) });
         foreach (var c in plan.Clashes) Notes.Add($"{c.Description} at {At(c.At)}");
         plan.Apply();
         Changed();
-        var taken = plan.Remove.Count == 0 ? "nothing clashes" : $"took up {Tally(plan.Remove)} of {List(plan.Nets)}";
-        return !a.Flag("route", true) || plan.Nets.Count == 0 ? taken : $"{taken}; {Routed(new RoutingOptions { Nets = plan.Nets }, 10)}";
+        if (plan.Remove.Count == 0) return plan.Clashes.Count == 0 ? "nothing clashes" : "nothing had to give way";
+        var done = new List<string>();
+        var mended = plan.Mend(new RoutingOptions { LayerUses = _uses, Areas = [.. _keepOff, .. _keptOut], MayUse = MayUse }, () => PourTouched(), null, _cancellation);
+        Changed();
+        var round = mended.Where(m => m.Reason is null).ToList();
+        if (round.Count > 0) done.Add($"led {List(round.Select(m => m.Net))} round what was in the way, {(round.Max(m => m.Longer.ToRaw()) is > 0 and var most ? $"{Mm(most)} mm longer at most" : "none of them longer")}");
+        foreach (var m in round.Where(m => m.Vias > 0)) Notes.Add($"{m.Net} goes round by another layer, with {m.Vias} vias");
+        foreach (var m in round) if (m.Narrower is var (was, now)) Notes.Add($"{m.Net} is down to {Mm(now.ToRaw())} mm wide where it goes round, from {Mm(was.ToRaw())}: there is no room for more");
+        foreach (var m in mended.Where(m => m.Reason is not null)) Notes.Add($"{m.Net} could not be led round what is in its way, as {m.Reason}: the whole connection was taken up");
+        var rest = plan.Nets.Except(round.Select(m => m.Net), StringComparer.OrdinalIgnoreCase).ToList();
+        if (rest.Count > 0) done.Add(mended.Count == 0 ? $"took up {Tally(plan.Remove)} of {List(rest)}" : $"took up the connections of {List(rest)}");
+        if (rest.Count > 0 && route) done.Add(Routed(new RoutingOptions { Nets = rest }, 10));
+        return string.Join("; ", done);
     }
 
     public string Unroute(EditArguments a) => $"took up {Tally(TakeRouting(a.Has("nets") ? a.Nets("nets") : null))}";

@@ -137,8 +137,8 @@ before them if you changed something: `deadEnds` does so itself, since a track m
 
 ## Moving parts
 
-A moved part leaves its tracks behind. Follow it with `repair`, which takes up what now clashes and routes those nets again, or
-`delete` and `route` its nets. `moveGroup` takes the tracks and vias that join only the parts of the group along.
+A moved part leaves its tracks behind. Follow it with `repair`, which leads what now clashes round it, and with `route` for the part's own nets, or
+`delete` and `route` those. `moveGroup` takes the tracks and vias that join only the parts of the group along.
 
 ## Copying a channel
 

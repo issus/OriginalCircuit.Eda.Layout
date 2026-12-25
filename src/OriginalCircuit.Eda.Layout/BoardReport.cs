@@ -202,7 +202,6 @@ public sealed class BoardReport
         // In subjects a layer goes by its place among the copper: it is the same one under another name.
         string On(int id) => PlaceOf(id, layout);
         static string F(double v) => v.ToString("0.###", Plain);
-        static string Short(double gap, double required) => F(gap / LayoutBoard.Millimetre) is var g && g != F(required / LayoutBoard.Millimetre) ? g : (gap / LayoutBoard.Millimetre).ToString("0.######", Plain);   // one a hair too small has to look it
 
         foreach (var (a, b, gap, at, required) in ClearanceCheck.Find(layout))
         {
@@ -210,7 +209,7 @@ public sealed class BoardReport
             if (string.CompareOrdinal(one, two) > 0) (one, two) = (two, one);
             problems.Add(gap <= 0
                 ? new BoardProblem(ProblemKind.Short, $"{one} / {two} / {On(a.Layer)}", $"{one} and {two} touch on {Layer(a.Layer)}", at.ToCoordPoint())
-                : new BoardProblem(ProblemKind.Clearance, $"{one} / {two} / {On(a.Layer)}", $"{one} and {two} are {Short(gap, required)} mm apart on {Layer(a.Layer)}, not {F(required / LayoutBoard.Millimetre)}{(rules.ClearanceRule(a, b) is { } rule ? $" ({rule})" : "")}", at.ToCoordPoint()));
+                : new BoardProblem(ProblemKind.Clearance, $"{one} / {two} / {On(a.Layer)}", $"{one} and {two} are {LayoutBoard.GapInWords(gap, required)} mm apart on {Layer(a.Layer)}, not {F(required / LayoutBoard.Millimetre)}{(rules.ClearanceRule(a, b) is { } rule ? $" ({rule})" : "")}", at.ToCoordPoint()));
         }
         foreach (var m in Ratsnest.Find(layout))
             problems.Add(new BoardProblem(ProblemKind.Unrouted, m.NetName, m.Length.ToMm() < 0.001 ? $"{m.NetName} is open between copper that lies over each other on different layers" : $"{m.NetName} is open over {F(m.Length.ToMm())} mm, to {Place(m.To, board.Origin)}", m.From));
