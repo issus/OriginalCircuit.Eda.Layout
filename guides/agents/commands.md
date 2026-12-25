@@ -64,8 +64,10 @@ With `--against`:
 ```
 { "verdict": "better", "errors": [25, 4], "counts": { "Clearance": [21, 0] }, "new": [ … ], "gone": [ … ],
   "nets": [ { "net": "INA", "added": 16, "removed": 10, "before": { "length": 15.6, "delay": 90.8, "vias": 1 }, "after": { … }, "matches": [ … ] } ],
-  "netsUnchanged": 12, "parts": [ … ], "zones": [ { "zone": "…", "before": 591.5, "after": 602.1 } ], "rules": [ … ], "notChecked": [ … ] }
+  "netsUnchanged": 12, "viasOtherwiseCovered": [ { "net": "GND", "at": [40.2, 19.1], "top": false, "bottom": false } ], "parts": [ … ], "zones": [ { "zone": "…", "before": 591.5, "after": 602.1 } ], "rules": [ … ], "notChecked": [ … ] }
 ```
+
+`viasOtherwiseCovered` has the new or changed vias that solder mask covers otherwise than most of the vias before.
 
 ## try and apply
 

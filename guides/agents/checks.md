@@ -14,7 +14,9 @@ eda-layout review Board-2.PcbDoc
 2. **Errors before warnings.** Errors break a design rule or leave a net open. Warnings may be meant: a connector over the board's edge is where it should be.
 3. **Shorts, clearances and open nets first.** Others often go with them.
 4. **One cause, many lines.** Twenty clearances in one place are one part that stands wrong, or one rule. Look at the place with `draw --area … --problems`.
-5. **Read "Not checked" at the end.** It lists the kinds of rules nobody here looked at, and rules whose scope was not understood. Those limits are not kept by the router
+5. **Heed the warning about vias.** `check --against`, `try` and `apply` say so when new vias are open and most of those before were covered with solder mask, or the other way
+   round. It is no rule's error and does not change the verdict, but the board would be made so.
+6. **Read "Not checked" at the end.** It lists the kinds of rules nobody here looked at, and rules whose scope was not understood. Those limits are not kept by the router
    either.
 
 An error is made right by changing copper or places. Change the rule only if the limit itself is wrong, and say that you did.

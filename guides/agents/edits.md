@@ -157,6 +157,7 @@ Adds a via through the whole board.
 | `net` | the pad's | The net. Needed when `at` is not a pad |
 | `diameter`, `hole` | what the net's rule prefers | |
 | `fit` | | How far it may go from there to a clear place |
+| `cover` | what the board's rules say | Whether solder mask covers it: `true`, `false`, or on one side only, `"top"` or `"bottom"` |
 
 ```json
 [{ "do": "via", "at": [40.2, 19.1], "net": "GND", "fit": 0.5 }]
@@ -337,6 +338,7 @@ tells such places from those without room. Cutouts in the pours stay free of via
 | `count` | as many as fit | How many at most, those nearest the middle |
 | `diameter`, `hole` | what the net's rule prefers | |
 | `touchPads` | false | Whether vias may touch surface pads of the net other than `pad` |
+| `cover` | what the board's rules say | Whether solder mask covers them, as for a [`via`](#via) |
 
 ```json
 [
@@ -354,6 +356,7 @@ Adds ground vias beside signals that change to a layer with another reference.
 |-------|---------|------------|
 | `nets` | all fast nets | The signals |
 | `within` | 1.5 | How far from the signal's via, centre to centre |
+| `cover` | what the board's rules say | Whether solder mask covers them, as for a [`via`](#via) |
 
 ```json
 [{ "do": "returnVias", "nets": "class:DDR", "within": 1 }]
@@ -420,6 +423,7 @@ line is folded to match its length, the fence goes past the folds, not into them
 | `gap` | the track's width, or the clearance where that is more | From the track's edge to the vias' copper |
 | `diameter`, `hole` | what the ground's rule prefers | |
 | `cutSupplies` | false | Whether vias may stand as closely in the areas of supplies on other layers. Otherwise they leave at least half of such an area between them, and the notes tell of the gaps |
+| `cover` | what the board's rules say | Whether solder mask covers them, as for a [`via`](#via) |
 
 ```json
 [{ "do": "fence", "nets": "RF_*", "net": "GND", "frequency": 6 }]

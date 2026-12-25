@@ -370,6 +370,7 @@ namespace OriginalCircuit.Eda.Layout.Cli
             New = c.New.Select(p => Problem(p, c.After.Origin)), Gone = c.Gone.Select(p => Problem(p, c.Before.Origin)),
             Nets = c.Nets.Select(n => new { n.After.Net, n.Added, n.Removed, Before = Net(n.Before), After = Net(n.After), n.Matches }),
             NetsUnchanged = c.After.Nets.Count - c.Nets.Count(n => c.After.Nets.ContainsKey(n.After.Net)),
+            ViasOtherwiseCovered = c.OtherwiseCovered.Select(v => new { v.Net, At = At(v.At, c.After.Origin), v.Top, v.Bottom }),
             Parts = c.Parts.Select(p => new { p.Part, Before = Pose(p.Before, c.Before.Origin), After = Pose(p.After, c.After.Origin) }),
             Zones = c.Zones.Select(z => new { z.Zone, Before = Math.Round(z.Before, 3), After = Math.Round(z.After, 3) }),
             Rules = c.Rules.Select(r => new { r.Rule, r.Before, r.After }), c.After.NotChecked,

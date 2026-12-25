@@ -61,6 +61,12 @@ public sealed class BoardComparison
     /// <summary>The nets with other tracks, arcs or vias than before. All others have exactly the same.</summary>
     public IReadOnlyList<NetChange> Nets { get; private init; } = [];
 
+    /// <summary>
+    /// The new vias, and those changed, that solder mask covers otherwise than most of the vias there were: most often one more thing to
+    /// put right, as <see cref="Verdict"/> does not heed it.
+    /// </summary>
+    public IReadOnlyList<ViaCover> OtherwiseCovered { get; private init; } = [];
+
     /// <summary>The parts that have moved, by designator, and those that are new or gone.</summary>
     public IReadOnlyList<(string Part, PartPose? Before, PartPose? After)> Parts { get; private init; } = [];
 
@@ -131,6 +137,9 @@ public sealed class BoardComparison
             static (string Rule, bool IsDelay, string First) Key(MatchedGroup g) => (g.Rule, g.IsDelay, g.Members.Count == 2 ? string.Join('/', g.Members.Keys) : "");
         }
 
+        var there = before.Vias.ToHashSet();
+        var otherwise = UsualCover(before) is var (top, bottom, _) ? after.Vias.Where(v => (v.Top, v.Bottom) != (top, bottom) && !there.Contains(v)).ToList() : [];
+
         var parts = new List<(string, PartPose?, PartPose?)>();
         foreach (var name in before.Parts.Keys.Union(after.Parts.Keys, StringComparer.OrdinalIgnoreCase))
         {
@@ -148,7 +157,7 @@ public sealed class BoardComparison
         return new BoardComparison(before, after)
         {
             New = added.OrderBy(p => p.Kind).ToList(), Gone = gone.OrderBy(p => p.Kind).ToList(),
-            Nets = nets.OrderBy(n => n.After.Net, StringComparer.OrdinalIgnoreCase).ToList(),
+            Nets = nets.OrderBy(n => n.After.Net, StringComparer.OrdinalIgnoreCase).ToList(), OtherwiseCovered = otherwise,
             Parts = parts.OrderBy(p => p.Item1, StringComparer.OrdinalIgnoreCase).ToList(),
             Zones = zones.Keys.Union(after.Zones.Keys, StringComparer.OrdinalIgnoreCase).Select(z => (z, zones.GetValueOrDefault(z), after.Zones.GetValueOrDefault(z)))
                 .Where(z => Math.Abs(z.Item2 - z.Item3) > 0.005 || zones.ContainsKey(z.z) != after.Zones.ContainsKey(z.z)).OrderBy(z => z.z, StringComparer.OrdinalIgnoreCase).ToList(),
@@ -157,6 +166,10 @@ public sealed class BoardComparison
 
         static double Apart(CoordPoint? a, CoordPoint? b) => a is { } p && b is { } q ? NetGraph.Length(Pt.Of(p), Pt.Of(q)) : a is null && b is null ? 0 : 1e12;
     }
+
+    // How more than half of a board's vias are covered; null when no more than half are alike.
+    private static (bool Top, bool Bottom, int Count)? UsualCover(BoardReport report) =>
+        report.Vias.GroupBy(v => (v.Top, v.Bottom)).FirstOrDefault(g => 2 * g.Count() > report.Vias.Count) is { } most ? (most.Key.Top, most.Key.Bottom, most.Count()) : null;
 
     /// <summary>The comparison in words.</summary>
     /// <param name="each">How many of anything to list.</param>
@@ -192,6 +205,11 @@ public sealed class BoardComparison
                 text.AppendLine($"    {m.Rule}: short of the longest by {(m.ShortBefore is { } a ? F(a) : "?")} -> {(m.ShortAfter is { } b ? F(b) : "? (not joined)")} {(m.IsDelay ? "ps" : "mm")}, limit {F(m.Limit)}");
         }
         if (Nets.Count > each) text.AppendLine($"  … and {Nets.Count - each} more: {string.Join(", ", Nets.Skip(each).Take(60).Select(n => n.After.Net))}{(Nets.Count > each + 60 ? ", …" : "")}");
+
+        if (UsualCover(Before) is var (top, bottom, alike))
+            foreach (var g in OtherwiseCovered.GroupBy(v => v.InWords))
+                text.AppendLine($"Warning: {g.Count()} new or changed {(g.Count() == 1 ? "via is" : "vias are")} {g.Key}, and {alike} of the {Before.Vias.Count} vias before were {new ViaCover(null, default, top, bottom).InWords}:"
+                    + $" {string.Join("; ", g.Take(3).Select(v => $"{v.Net ?? "no net"} at {BoardReport.Place(v.At, After.Origin)}"))}{(g.Count() > 3 ? "; …" : "")}");
 
         if (Parts.Count > 0) text.AppendLine($"Parts moved: {Parts.Count}");
         foreach (var (part, a, b) in Parts.Take(each))

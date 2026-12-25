@@ -31,6 +31,20 @@ internal sealed class EditArguments(JsonElement json, IPcbDocument board)
     public Coord? MmOr(string name) => Has(name) ? Mm(name) : null;
     public bool Flag(string name, bool otherwise) => !Has(name) ? otherwise : Get(name).ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => throw new EditException($"\"{name}\" is to be true or false") };
 
+    // The sides of a via that solder mask covers: true, false, or the one side; null when it is not said.
+    public (bool Top, bool Bottom)? Cover(string name)
+    {
+        if (!Has(name)) return null;
+        var v = Get(name);
+        return v.ValueKind switch
+        {
+            JsonValueKind.True => (true, true), JsonValueKind.False => (false, false),
+            JsonValueKind.String when string.Equals(v.GetString(), "top", StringComparison.OrdinalIgnoreCase) => (true, false),
+            JsonValueKind.String when string.Equals(v.GetString(), "bottom", StringComparison.OrdinalIgnoreCase) => (false, true),
+            _ => throw new EditException($"\"{name}\" is to be true, false, \"top\" or \"bottom\""),
+        };
+    }
+
     public T Choice<T>(string name, T otherwise) where T : struct, Enum =>
         !Has(name) ? otherwise : Enum.TryParse<T>(Text(name), true, out var v) && Enum.IsDefined(v) ? v : throw new EditException($"\"{name}\" is to be one of {string.Join(", ", Enum.GetNames<T>()).ToLowerInvariant()}");
 

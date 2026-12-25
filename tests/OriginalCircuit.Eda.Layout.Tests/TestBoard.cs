@@ -46,6 +46,8 @@ internal sealed class TestBoard : IPcbDocument
         public int StartLayer { get; init; }
         public int EndLayer { get; init; }
         public string? NetName { get; set; }
+        public bool IsTentedTop { get; set; }
+        public bool IsTentedBottom { get; set; }
         public CoordRect Bounds => CoordRect.FromCenterAndSize(Location, Diameter, Diameter);
     }
 
@@ -184,6 +186,7 @@ internal sealed class TestBoard : IPcbDocument
     public List<Pair> PairList { get; } = [];
     public List<Keepout> KeepoutList { get; } = [];
     public List<PcbCopperShape> Poured { get; } = [];
+    public bool TentsVias { get; init; }     // what its rules say of vias
 
     public TestBoard(double width, double height, int layers = 2)
     {
@@ -282,7 +285,7 @@ internal sealed class TestBoard : IPcbDocument
 
     public IPcbVia CreateVia(CoordPoint location, Coord diameter, Coord holeSize, int startLayer, int endLayer, string? netName = null, IPcbVia? like = null)
     {
-        var v = new Via { Location = location, Diameter = diameter, HoleSize = holeSize, StartLayer = startLayer, EndLayer = endLayer, NetName = netName };
+        var v = new Via { Location = location, Diameter = diameter, HoleSize = holeSize, StartLayer = startLayer, EndLayer = endLayer, NetName = netName, IsTentedTop = like?.IsTentedTop ?? TentsVias, IsTentedBottom = like?.IsTentedBottom ?? TentsVias };
         ViaList.Add(v);
         return v;
     }

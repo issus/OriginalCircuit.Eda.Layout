@@ -205,10 +205,19 @@ internal sealed class EditRunner
         var diameter = a.MmOr("diameter") ?? size?.Diameter ?? throw new EditException($"the rules give {net} no via: say \"diameter\" and \"hole\"");
         var hole = a.MmOr("hole") ?? size?.Hole ?? throw new EditException("it needs \"hole\"");
         at = Fitting(at, a.MmOr("fit"), p => Room.Via(p, diameter, hole, net), "the via");
+        var cover = a.Cover("cover");
         var via = _board.CreateVia(at, diameter, hole, _copper[0].Id, _copper[^1].Id, net);
+        Cover([via], cover);
         Room.Put(via);
         _placement = null;
         return $"{net} at {At(at)}, {Mm(diameter.ToRaw())} mm with a {Mm(hole.ToRaw())} mm hole";
+    }
+
+    // Vias are covered with solder mask as the board's rules say, unless the edit says otherwise.
+    private static void Cover(IEnumerable<IPcbVia> vias, (bool Top, bool Bottom)? cover)
+    {
+        if (cover is not var (top, bottom)) return;
+        foreach (var v in vias) (v.IsTentedTop, v.IsTentedBottom) = (top, bottom);
     }
 
     // The place asked for, or with "fit" the nearest that is clear. What is in the way goes to the notes, and where there would be room.
@@ -499,15 +508,15 @@ internal sealed class EditRunner
     {
         var options = new StitchOptions { Pitch = a.MmOr("pitch"), Diameter = a.MmOr("diameter"), HoleSize = a.MmOr("hole"), Count = (int?)a.NumberOr("count"), TouchPads = a.Flag("touchPads", false) };
         if (a.Has("pad") == a.Has("area")) throw new EditException("it needs either \"pad\", or \"area\" and \"net\"");
-        return Stitched(a.Has("pad") ? new ViaStitcher(_board).Stitch(a.Pad(a.Text("pad")), options) : new ViaStitcher(_board).Stitch(a.Area("area"), a.Net("net"), options));
+        return Stitched(a.Has("pad") ? new ViaStitcher(_board).Stitch(a.Pad(a.Text("pad")), options) : new ViaStitcher(_board).Stitch(a.Area("area"), a.Net("net"), options), a.Cover("cover"));
     }
 
-    public string ReturnVias(EditArguments a) => Stitched(new ViaStitcher(_board).ReturnVias(a.Has("nets") ? a.Nets("nets") : null, a.MmOr("within")));
+    public string ReturnVias(EditArguments a) => Stitched(new ViaStitcher(_board).ReturnVias(a.Has("nets") ? a.Nets("nets") : null, a.MmOr("within")), a.Cover("cover"));
 
-    private string Stitched(StitchResult result)
+    private string Stitched(StitchResult result, (bool Top, bool Bottom)? cover)
     {
         foreach (var r in result.Refused) Notes.Add($"none at {At(r.Location)}: {r.Reason}");
-        result.Apply(_board);
+        Cover(result.Apply(_board), cover);
         Changed();
         var bare = result.Refused.Count(r => r.LacksCopper);
         var text = $"{result.Vias.Count} vias, {result.Refused.Count - bare} places without room";
@@ -531,7 +540,7 @@ internal sealed class EditRunner
         try { result = new ViaStitcher(_board).Fence(a.Nets("nets"), a.Has("net") ? a.Net("net") : null, options); }
         catch (ArgumentException e) { throw new EditException(e.Message); }
         foreach (var g in result.Gaps) Notes.Add($"{Mm(g.Length.ToRaw())} mm without a via beside {g.NetName}, from {At(g.From)} to {At(g.To)}: {g.Reason}");
-        result.Apply(_board);
+        Cover(result.Apply(_board), a.Cover("cover"));
         Changed();
         return $"{result.Vias.Count} vias, {Mm(result.Pitch.ToRaw())} mm apart, with {result.Gaps.Count} gaps";
     }

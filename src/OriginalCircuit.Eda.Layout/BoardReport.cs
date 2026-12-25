@@ -102,6 +102,16 @@ public sealed record MatchedGroup(string Rule, double Limit, bool IsDelay, IRead
     public double Spread => Members.Count == 0 ? 0 : Members.Values.Max() - Members.Values.Min();
 }
 
+/// <summary>A via that is not part of a component, and the sides of the board on which solder mask covers it.</summary>
+/// <param name="Net">Its net; null for none.</param>
+/// <param name="At">Its centre.</param>
+/// <param name="Top">Whether it is covered on the top.</param>
+/// <param name="Bottom">Whether it is covered on the bottom.</param>
+public sealed record ViaCover(string? Net, CoordPoint At, bool Top, bool Bottom)
+{
+    internal string InWords => (Top, Bottom) switch { (true, true) => "covered with solder mask", (false, false) => "open on both sides", (true, false) => "covered on the top only", _ => "covered on the bottom only" };
+}
+
 /// <summary>What to measure of a board.</summary>
 public sealed record ReportOptions
 {
@@ -145,6 +155,9 @@ public sealed class BoardReport
 
     /// <summary>The nets, by name.</summary>
     public IReadOnlyDictionary<string, NetState> Nets { get; private init; } = new Dictionary<string, NetState>();
+
+    /// <summary>The vias, but for those of components.</summary>
+    public IReadOnlyList<ViaCover> Vias { get; private init; } = [];
 
     /// <summary>The groups the matched length rules make.</summary>
     public IReadOnlyList<MatchedGroup> Matched { get; private init; } = [];
@@ -252,18 +265,22 @@ public sealed class BoardReport
             }
 
         var copper = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var vias = new List<ViaCover>();
         void Has(string? net, string what) => (copper.TryGetValue(net ?? "", out var list) ? list : copper[net ?? ""] = []).Add(what);
         foreach (var o in layout.Shapes.Where(s => s.Component is null && s.Zone is null).Select(s => s.Source).Distinct(ReferenceEqualityComparer.Instance))   // what belongs to parts moves with them
             switch (o)
             {
                 case IPcbTrack t: Has(t.NetName, Text(t, layout)); break;
                 case IPcbArc a: Has(a.NetName, Text(a, layout)); break;
-                case IPcbVia v: Has(v.NetName, Text(v, layout)); break;
+                case IPcbVia v:
+                    Has(v.NetName, Text(v, layout));
+                    vias.Add(new ViaCover(v.NetName, v.Location, v.IsTentedTop, v.IsTentedBottom));
+                    break;
             }
         var nets = board.Nets.Select(n => n.Name).Concat(copper.Keys).Distinct(StringComparer.OrdinalIgnoreCase).ToDictionary(n => n, n =>
         {
-            var (length, delay, vias) = n.Length == 0 ? (Coord.Zero, 0, 0) : lengths.Net(n) is var l ? (l.Length, l.Delay, l.Vias) : default;
-            return new NetState(n, length, delay, vias, (IReadOnlyList<string>?)copper.GetValueOrDefault(n) ?? []);
+            var (length, delay, count) = n.Length == 0 ? (Coord.Zero, 0, 0) : lengths.Net(n) is var l ? (l.Length, l.Delay, l.Vias) : default;
+            return new NetState(n, length, delay, count, (IReadOnlyList<string>?)copper.GetValueOrDefault(n) ?? []);
         }, StringComparer.OrdinalIgnoreCase);
 
         var placement = new Dictionary<string, PartPose>(StringComparer.OrdinalIgnoreCase);
@@ -273,7 +290,7 @@ public sealed class BoardReport
         return new BoardReport
         {
             Problems = problems.OrderBy(p => p.Kind).ThenBy(p => p.Subject, StringComparer.OrdinalIgnoreCase).ToList(),
-            Nets = nets, Parts = placement, Zones = zones, Origin = board.Origin, LayerNames = layout.Copper.Select(l => l.Name).ToList(),
+            Nets = nets, Vias = vias, Parts = placement, Zones = zones, Origin = board.Origin, LayerNames = layout.Copper.Select(l => l.Name).ToList(),
             Matched = lengths.Matched().Where(g => g.Members.Count > 1).Select(g => new MatchedGroup(g.Rule, g.Tolerance, g.ByDelay,
                 g.Members.ToDictionary(m => m, m => lengths.Measure(g, m, g.ByDelay), StringComparer.OrdinalIgnoreCase))).ToList(),
             Rules = board.DesignRules.GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => string.Join("; ", g.Select(r => InWords(r))), StringComparer.OrdinalIgnoreCase),

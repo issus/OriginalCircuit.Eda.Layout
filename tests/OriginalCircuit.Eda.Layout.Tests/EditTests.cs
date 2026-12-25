@@ -310,6 +310,24 @@ public class EditTests
     }
 
     [Fact]
+    public void New_vias_are_covered_as_the_board_says_or_the_edit_and_others_than_before_are_told_of()
+    {
+        var b = new TestBoard(20, 10) { TentsVias = true };
+        b.AddPad("A", 2, 5);
+        b.CreateVia(P(10, 5), Mm(0.5), Mm(0.25), 1, 2, "A");
+
+        var usual = Run(b, """[{ "do": "via", "at": [4, 5], "net": "A" }]""");
+        var others = Run(b, """[{ "do": "via", "at": [6, 5], "net": "A", "cover": false }, { "do": "via", "at": [8, 5], "net": "A", "cover": "top" }]""");
+
+        Assert.Equal([(true, true), (true, true), (false, false), (true, false)], b.ViaList.Select(v => (v.IsTentedTop, v.IsTentedBottom)));
+        Assert.Empty(usual.Change!.OtherwiseCovered);
+        Assert.DoesNotContain("Warning", usual.ToText());
+        Assert.Equal(2, others.Change!.OtherwiseCovered.Count);
+        Assert.Contains("Warning: 1 new or changed via is open on both sides, and 2 of the 2 vias before were covered with solder mask: A at (6, 5)", others.ToText());
+        Assert.Contains("true, false", Assert.Throws<EditException>(() => new EditArguments(System.Text.Json.JsonDocument.Parse("""{ "cover": 1 }""").RootElement, b).Cover("cover")).Message);
+    }
+
+    [Fact]
     public void A_part_that_hits_another_can_take_the_nearest_place_that_fits()
     {
         var b = TwoChips();
